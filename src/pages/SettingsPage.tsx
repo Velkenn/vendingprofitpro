@@ -127,7 +127,7 @@ export default function SettingsPage() {
                 </p>
               </div>
               {plan.plan === "free" && <Button size="sm" onClick={() => setProOpen(true)}>Get Pro</Button>}
-              {plan.plan === "pro" && plan.pro_until && CHECKOUT_READY && (
+              {plan.plan === "pro" && plan.has_billing && CHECKOUT_READY && (
                 <Button size="sm" variant="outline" onClick={manageBilling}>Manage or cancel</Button>
               )}
             </div>

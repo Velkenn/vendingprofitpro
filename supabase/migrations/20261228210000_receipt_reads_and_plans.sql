@@ -8,6 +8,13 @@ CREATE TABLE public.account_plans (
   pro_until timestamptz,
   -- Accounts that were already using their own AI key before Pro existed. They keep it, with no receipt limit.
   own_key boolean NOT NULL DEFAULT false,
+  -- Test cards only unlock Pro for accounts marked as testers. The preview and the live site share this database.
+  tester boolean NOT NULL DEFAULT false,
+  -- Filled in by set_pro_from_billing() when a payment comes in.
+  billing_env text CHECK (billing_env IN ('test', 'live')),
+  billing_subscription_id text UNIQUE,
+  billing_customer_id text,
+  billing_event_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -52,6 +59,38 @@ RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     ELSE 'free'
   END
   FROM (SELECT 1) one LEFT JOIN account_plans a ON a.user_id = p_user;
+$$;
+
+-- The one way a payment changes someone's plan. Called by the payment webhook after it has checked the signature.
+-- p_active: the subscription still entitles them to Pro. p_until: the end of the period they've paid for.
+CREATE OR REPLACE FUNCTION public.set_pro_from_billing(
+  p_user uuid, p_env text, p_subscription text, p_customer text, p_active boolean, p_until timestamptz, p_event_at timestamptz
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE a account_plans;
+BEGIN
+  IF p_env NOT IN ('test', 'live') OR p_subscription IS NULL OR p_event_at IS NULL OR (p_active AND p_until IS NULL) THEN
+    RAISE EXCEPTION 'set_pro_from_billing: missing or bad values';
+  END IF;
+  INSERT INTO account_plans (user_id) VALUES (p_user) ON CONFLICT (user_id) DO NOTHING;
+  SELECT * INTO a FROM account_plans WHERE user_id = p_user FOR UPDATE;
+
+  IF p_env = 'test' AND NOT a.tester THEN RETURN 'ignored: test payment on a real account'; END IF;
+  -- Events can arrive late or out of order.
+  IF a.billing_subscription_id = p_subscription AND a.billing_event_at > p_event_at THEN RETURN 'ignored: older event'; END IF;
+  -- An old subscription ending must not switch off a newer one.
+  IF a.billing_subscription_id IS DISTINCT FROM p_subscription AND NOT p_active THEN RETURN 'ignored: not the current subscription'; END IF;
+
+  UPDATE account_plans SET
+    plan = CASE WHEN p_active THEN 'pro' ELSE 'free' END,
+    -- 3 spare days, so a slow renewal doesn't lock out someone who is paying.
+    pro_until = CASE WHEN p_active THEN p_until + interval '3 days' END,
+    billing_env = p_env,
+    billing_subscription_id = p_subscription,
+    billing_customer_id = COALESCE(p_customer, billing_customer_id),
+    billing_event_at = p_event_at
+  WHERE user_id = p_user;
+  RETURN 'updated';
+END;
 $$;
 
 -- Limits live here and nowhere else. The app reads them through my_receipt_plan().
@@ -199,7 +238,8 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $
     'limit', CASE p.plan
       WHEN 'free' THEN (receipt_limits()->>'free_receipts')::int
       WHEN 'pro' THEN (receipt_limits()->>'pro_per_month')::int END,
-    'pro_until', (SELECT pro_until FROM account_plans WHERE user_id = auth.uid()),
+    -- true when there's a subscription to manage, so not for someone who was given Pro
+    'has_billing', COALESCE((SELECT billing_subscription_id IS NOT NULL FROM account_plans WHERE user_id = auth.uid()), false),
     'chip_used', (SELECT count(*) FROM ai_uses WHERE user_id = auth.uid() AND kind = 'chip' AND plan <> 'own_key'
       AND created_at >= date_trunc('month', now())),
     'chip_limit', (receipt_limits()->>(p.plan || '_chip_per_month'))::int,
@@ -212,9 +252,11 @@ $$;
 
 REVOKE ALL ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
   public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean),
-  public.start_ai_use(uuid, text), public.my_receipt_plan()
+  public.start_ai_use(uuid, text), public.my_receipt_plan(),
+  public.set_pro_from_billing(uuid, text, text, text, boolean, timestamptz, timestamptz)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
   public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean),
-  public.start_ai_use(uuid, text) TO service_role;
+  public.start_ai_use(uuid, text),
+  public.set_pro_from_billing(uuid, text, text, text, boolean, timestamptz, timestamptz) TO service_role;
 GRANT EXECUTE ON FUNCTION public.my_receipt_plan() TO authenticated, service_role;

@@ -7,7 +7,7 @@ export interface ReceiptPlan {
   plan: "free" | "pro" | "own_key";
   used: number;
   limit: number | null;
-  pro_until: string | null;
+  has_billing: boolean;
   may_use_own_key: boolean;
   chip_used: number;
   chip_limit: number | null;
