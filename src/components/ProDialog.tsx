@@ -8,9 +8,11 @@ import { useReceiptPlan } from "@/hooks/use-receipt-plan";
 interface ProDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Set when it opened because Chip ran out of free questions. */
+  forChip?: boolean;
 }
 
-export default function ProDialog({ open, onOpenChange }: ProDialogProps) {
+export default function ProDialog({ open, onOpenChange, forChip }: ProDialogProps) {
   const { freeUsedUp } = useReceiptPlan();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
@@ -31,11 +33,13 @@ export default function ProDialog({ open, onOpenChange }: ProDialogProps) {
       <DialogContent className="max-w-sm">
         <DialogHeader className="text-left">
           <DialogTitle className="text-xl leading-snug">
-            {freeUsedUp ? `You’ve used your ${PRO.freeReceipts} free receipts` : "Get Pro"}
+            {forChip
+              ? `You’ve used this month’s ${PRO.freeChipPerMonth} free Chip questions`
+              : freeUsedUp ? `You’ve used your ${PRO.freeReceipts} free receipts` : "Get Pro"}
           </DialogTitle>
           <DialogDescription>
-            Pro reads up to {PRO.receiptsPerMonth} receipts a month, from photos or PDFs, and keeps what each item costs
-            you up to date.
+            Pro reads up to {PRO.receiptsPerMonth} receipts a month, from photos or PDFs, and lets you ask Chip up to{" "}
+            {PRO.chipPerMonth} questions a month.
           </DialogDescription>
         </DialogHeader>
 

@@ -3,6 +3,8 @@ export const PRO = {
   price: 29,
   receiptsPerMonth: 150,
   freeReceipts: 3,
+  chipPerMonth: 200,
+  freeChipPerMonth: 20,
 };
 
 /**
@@ -22,4 +24,4 @@ export async function openBillingPortal(): Promise<void> {
 }
 
 /** Where people write for help, refunds and data requests. Shown on the privacy, terms and refund pages. */
-export const SUPPORT_EMAIL = "SUPPORT_EMAIL_TO_SET";
+export const SUPPORT_EMAIL = "sdodd987@gmail.com";

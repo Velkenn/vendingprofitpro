@@ -49,7 +49,7 @@ const QUESTIONS: [string, string][] = [
   ],
   [
     "What does it cost?",
-    `Your first ${PRO.freeReceipts} receipts are free, and you don’t need a card to start. After that, Pro is $${PRO.price} a month and reads up to ${PRO.receiptsPerMonth} receipts a month. Logging sales and importing a CSV don’t count toward either one.`,
+    `Your first ${PRO.freeReceipts} receipts are free, and you don’t need a card to start. After that, Pro is $${PRO.price} a month and reads up to ${PRO.receiptsPerMonth} receipts a month. You can ask Chip ${PRO.freeChipPerMonth} questions a month for free, or ${PRO.chipPerMonth} with Pro. Logging sales and importing a CSV don’t count.`,
   ],
   ["Can I cancel?", "Yes, any time, in Settings. Pro keeps working until the end of the month you paid for, and your data stays in your account."],
   [

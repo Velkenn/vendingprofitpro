@@ -43,8 +43,8 @@ export default function Chat() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [isUploading, setIsUploading] = useState(false);
-  const { freeUsedUp, refresh: refreshPlan } = useReceiptPlan();
-  const [proOpen, setProOpen] = useState(false);
+  const { freeUsedUp, chipLeft, refresh: refreshPlan } = useReceiptPlan();
+  const [proOpen, setProOpen] = useState<false | "receipts" | "chip">(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -101,6 +101,7 @@ export default function Chat() {
 
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ error: "Unknown error" }));
+        if (err.code === "month_free") setProOpen("chip");
         throw new Error(err.error || `Error ${resp.status}`);
       }
 
@@ -175,8 +176,9 @@ export default function Chat() {
       }
     } finally {
       setIsLoading(false);
+      refreshPlan();
     }
-  }, [session, toast]);
+  }, [session, toast, refreshPlan]);
 
   const sendMessage = useCallback(async (text: string) => {
     if (!text.trim() || isLoading || !session) return;
@@ -190,7 +192,7 @@ export default function Chat() {
   const handleFileUpload = useCallback(async (file: File) => {
     if (!user || !session || isLoading || isUploading) return;
     if (freeUsedUp) {
-      setProOpen(true);
+      setProOpen("receipts");
       return;
     }
 
@@ -228,7 +230,7 @@ export default function Chat() {
       const failure = await readReceipt(receipt.id, filePath);
       refreshPlan();
       if (failure) {
-        if (failure.code === "free_used") setProOpen(true);
+        if (failure.code === "free_used") setProOpen("receipts");
         setMessages(prev => [
           ...prev.filter(m => !m.isUploading),
           { role: "user", content: `📎 Uploaded: ${file.name}` },
@@ -547,10 +549,15 @@ export default function Chat() {
           if (f) handleFileUpload(f);
         }}
       />
-      <ProDialog open={proOpen} onOpenChange={setProOpen} />
+      <ProDialog open={proOpen !== false} onOpenChange={(open) => { if (!open) setProOpen(false); }} forChip={proOpen === "chip"} />
 
       {/* Input — always visible */}
       <form onSubmit={handleSubmit} className="px-4 pb-4 pt-2 border-t bg-background">
+        {chipLeft !== null && chipLeft <= 5 && (
+          <p className="mb-2 text-sm text-muted-foreground">
+            {chipLeft === 0 ? "No Chip questions" : `${chipLeft} Chip question${chipLeft === 1 ? "" : "s"}`} left this month.
+          </p>
+        )}
         <div className="flex gap-2 items-center">
           <Input
             value={input}

@@ -9,6 +9,8 @@ export interface ReceiptPlan {
   limit: number | null;
   pro_until: string | null;
   may_use_own_key: boolean;
+  chip_used: number;
+  chip_limit: number | null;
 }
 
 /** The signed-in person's plan and how many receipts they have left. Undefined while loading or if it can't be read. */
@@ -27,5 +29,6 @@ export function useReceiptPlan() {
   const refresh = useCallback(() => queryClient.invalidateQueries({ queryKey: ["receipt-plan"] }), [queryClient]);
 
   const left = plan && plan.limit !== null ? Math.max(0, plan.limit - plan.used) : null;
-  return { plan, left, freeUsedUp: plan?.plan === "free" && left === 0, refresh };
+  const chipLeft = plan && plan.chip_limit !== null ? Math.max(0, plan.chip_limit - plan.chip_used) : null;
+  return { plan, left, chipLeft, freeUsedUp: plan?.plan === "free" && left === 0, refresh };
 }

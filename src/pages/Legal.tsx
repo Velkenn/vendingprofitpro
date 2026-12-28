@@ -77,13 +77,13 @@ const PAGES: Record<"privacy" | "terms" | "refunds", { title: string; body: Reac
 
         <h2>Free and Pro</h2>
         <ul>
-          <li>Every account can have {PRO.freeReceipts} receipts read for free.</li>
+          <li>Every account can have {PRO.freeReceipts} receipts read for free, and can ask Chip {PRO.freeChipPerMonth} questions a month.</li>
           <li>
             Pro costs ${PRO.price} a month, plus any tax that applies. It reads up to {PRO.receiptsPerMonth} receipts per
-            calendar month. Unused receipts don’t carry over.
+            calendar month and answers up to {PRO.chipPerMonth} Chip questions. What you don’t use doesn’t carry over.
           </li>
           <li>Pro renews every month on its own until you cancel. You can cancel any time in Settings, and it keeps working until the end of the month you paid for.</li>
-          <li>There are also limits on how many receipts can be read in a minute or a day, to keep the service working for everyone.</li>
+          <li>There are also limits on how much you can do in a minute or a day, to keep the service working for everyone.</li>
           <li>If the price goes up, we’ll email you at least 30 days before you’d pay the new one.</li>
         </ul>
         <p>Refunds are covered on the <Link to="/refunds">refunds page</Link>.</p>

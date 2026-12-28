@@ -63,7 +63,12 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = public AS $$
     'free_site_per_day', 200,  -- all free accounts together, so a wave of sign-ups can't drain AI credits
     'pro_per_month', 150,
     'pro_per_day', 40,
-    'per_minute', 6
+    'per_minute', 6,
+    'free_chip_per_month', 20,
+    'pro_chip_per_month', 200,
+    'chip_per_day', 40,
+    'free_chip_site_per_day', 500,
+    'csv_per_day', 20          -- after this, imports still work but product names aren't tidied up by AI
   );
 $$;
 
@@ -124,6 +129,65 @@ RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
   UPDATE receipt_reads SET status = CASE WHEN p_ok THEN 'done' ELSE 'failed' END WHERE id = p_read AND status = 'started';
 $$;
 
+-- Chip questions and spreadsheet imports, which also spend AI credits.
+CREATE TABLE public.ai_uses (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  kind text NOT NULL CHECK (kind IN ('chip', 'csv')),
+  plan text NOT NULL CHECK (plan IN ('free', 'pro', 'own_key')),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.ai_uses ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Users can view own AI use" ON public.ai_uses
+  FOR SELECT TO authenticated USING (auth.uid() = user_id);
+CREATE INDEX idx_ai_uses_user_kind_created ON public.ai_uses (user_id, kind, created_at DESC);
+CREATE INDEX idx_ai_uses_free_chip_created ON public.ai_uses (created_at DESC) WHERE plan = 'free' AND kind = 'chip';
+REVOKE ALL ON public.ai_uses FROM anon, authenticated;
+GRANT SELECT ON public.ai_uses TO authenticated;
+GRANT ALL ON public.ai_uses TO service_role;
+
+CREATE OR REPLACE FUNCTION public.start_ai_use(p_user uuid, p_kind text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_plan text;
+  v_max jsonb := receipt_limits();
+  v_id uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('ai_use:' || p_user::text, 0));
+  v_plan := plan_for(p_user);
+
+  IF p_kind = 'csv' THEN
+    IF (SELECT count(*) FROM ai_uses WHERE user_id = p_user AND kind = 'csv' AND created_at > now() - interval '1 day')
+       >= (v_max->>'csv_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'day_limit');
+    END IF;
+  ELSE
+    IF v_plan <> 'own_key' AND
+       (SELECT count(*) FROM ai_uses WHERE user_id = p_user AND kind = 'chip' AND plan <> 'own_key' AND created_at >= date_trunc('month', now()))
+       >= (v_max->>(v_plan || '_chip_per_month'))::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'month_limit');
+    END IF;
+    IF (SELECT count(*) FROM ai_uses WHERE user_id = p_user AND kind = 'chip' AND created_at > now() - interval '1 minute')
+       >= (v_max->>'per_minute')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'too_fast');
+    END IF;
+    IF v_plan <> 'own_key' AND
+       (SELECT count(*) FROM ai_uses WHERE user_id = p_user AND kind = 'chip' AND created_at > now() - interval '1 day')
+       >= (v_max->>'chip_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'day_limit');
+    END IF;
+    IF v_plan = 'free' AND
+       (SELECT count(*) FROM ai_uses WHERE plan = 'free' AND kind = 'chip' AND created_at > now() - interval '1 day')
+       >= (v_max->>'free_chip_site_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'busy');
+    END IF;
+  END IF;
+
+  INSERT INTO ai_uses (user_id, kind, plan) VALUES (p_user, p_kind, v_plan) RETURNING id INTO v_id;
+  RETURN jsonb_build_object('ok', true, 'plan', v_plan, 'use_id', v_id);
+END;
+$$;
+
 -- What the app shows the signed-in person about their own account.
 CREATE OR REPLACE FUNCTION public.my_receipt_plan()
 RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
@@ -136,6 +200,9 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $
       WHEN 'free' THEN (receipt_limits()->>'free_receipts')::int
       WHEN 'pro' THEN (receipt_limits()->>'pro_per_month')::int END,
     'pro_until', (SELECT pro_until FROM account_plans WHERE user_id = auth.uid()),
+    'chip_used', (SELECT count(*) FROM ai_uses WHERE user_id = auth.uid() AND kind = 'chip' AND plan <> 'own_key'
+      AND created_at >= date_trunc('month', now())),
+    'chip_limit', (receipt_limits()->>(p.plan || '_chip_per_month'))::int,
     -- true even after they disconnect the key, so they can add it back
     'may_use_own_key', COALESCE((SELECT own_key FROM account_plans WHERE user_id = auth.uid()), false)
   )
@@ -144,8 +211,10 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $
 $$;
 
 REVOKE ALL ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
-  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean), public.my_receipt_plan()
+  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean),
+  public.start_ai_use(uuid, text), public.my_receipt_plan()
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
-  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean) TO service_role;
+  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean),
+  public.start_ai_use(uuid, text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.my_receipt_plan() TO authenticated, service_role;

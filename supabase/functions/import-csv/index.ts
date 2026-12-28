@@ -190,10 +190,10 @@ async function normalizeNamesWithGateway(
 
   const systemPrompt = buildNormalizeSystem(existingSkuNames);
   const prompt = `Normalize these raw receipt product names:\n${rawNames.map((n, i) => `${i + 1}. "${n}"`).join("\n")}`;
-  const model = "google/gemini-2.5-flash-lite";
+  const model = "google/gemini-3.1-flash-lite";
 
   try {
-    const res = await fetch("https://aig.lovable.dev/v1/chat/completions", {
+    const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -416,7 +416,9 @@ serve(async (req) => {
       await logUsage(supabase, userId, "csv_import_normalize", aiConfig.model, inputChars, outputChars);
     } else if (allProductNames.length > 0) {
       console.log(`No AI config, trying Lovable Gateway for normalization...`);
-      normalizedMap = await normalizeNamesWithGateway(allProductNames, existingSkuNames);
+      // Past the daily limit the import still goes through, with the names as they were typed.
+      const { data: turn } = await supabase.rpc("start_ai_use", { p_user: userId, p_kind: "csv" });
+      if (turn?.ok) normalizedMap = await normalizeNamesWithGateway(allProductNames.slice(0, 500), existingSkuNames);
     }
 
     let receiptsCreated = 0;

@@ -8,6 +8,7 @@ const corsHeaders = {
 
 // --- Pricing table (per 1M tokens) ---
 const MODEL_PRICING: Record<string, { input: number; output: number }> = {
+  "google/gemini-3.1-flash-lite": { input: 0.25, output: 1.50 },
   "google/gemini-2.5-flash-lite": { input: 0.075, output: 0.30 },
   "google/gemini-2.5-flash": { input: 0.15, output: 0.60 },
   "google/gemini-3-flash-preview": { input: 0.15, output: 0.60 },
@@ -33,6 +34,16 @@ async function logUsage(supabase: any, userId: string, featureType: string, mode
     console.error("Failed to log usage:", e);
   }
 }
+
+// Why Chip didn't answer, in words for the person asking.
+const LIMIT_MESSAGES: Record<string, { status: number; error: string }> = {
+  month_free: { status: 402, error: "You’ve used your 20 free Chip questions this month. Pro gives you 200, or you get 20 more on the 1st." },
+  month_pro: { status: 429, error: "You’ve asked Chip 200 questions this month, which is the Pro limit. It resets on the 1st." },
+  too_fast: { status: 429, error: "Chip needs a minute to catch up. Try again shortly." },
+  day_limit: { status: 429, error: "That’s the limit for Chip today. Try again tomorrow." },
+  busy: { status: 429, error: "Chip is full for today. Try again tomorrow. That one didn’t count." },
+};
+const MAX_MESSAGE_CHARS = 4000;
 
 interface AIConfig {
   provider: "anthropic" | "openai" | "google" | "lovable";
@@ -85,7 +96,7 @@ async function getAIConfig(supabase: any, userId: string): Promise<AIConfig> {
 
   const lovableKey = Deno.env.get("LOVABLE_API_KEY");
   if (lovableKey) {
-    return { provider: "lovable", apiKey: lovableKey, model: "google/gemini-2.5-flash-lite" };
+    return { provider: "lovable", apiKey: lovableKey, model: "google/gemini-3.1-flash-lite" };
   }
 
   throw new Error("No AI provider configured. Please set one up in Settings → AI Settings.");
@@ -600,7 +611,7 @@ async function streamWithLovable(apiKey: string, model: string, messages: any[])
   const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages, stream: true }),
+    body: JSON.stringify({ model, messages, stream: true, max_tokens: 4096 }),
   });
   if (!res.ok) {
     if (res.status === 429) throw new Error("RATE_LIMIT");
@@ -658,6 +669,8 @@ async function streamWithGoogle(apiKey: string, model: string, messages: any[]) 
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
+  // A question only counts if Chip got as far as answering it.
+  let uncount: () => Promise<void> = async () => {};
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -677,7 +690,28 @@ serve(async (req) => {
       });
     }
 
-    const { messages, receipt_context } = await req.json();
+    const { messages: rawMessages, receipt_context } = await req.json();
+    const messages = (Array.isArray(rawMessages) ? rawMessages : [])
+      .filter((m: any) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
+      .map((m: any) => ({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) }));
+    if (messages.length === 0) {
+      return new Response(JSON.stringify({ error: "Type a question for Chip first." }), {
+        status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (receipt_context) receipt_context.items = (Array.isArray(receipt_context.items) ? receipt_context.items : []).slice(0, 150);
+
+    // ─── PLAN AND LIMITS ───
+    const { data: turn, error: turnError } = await supabase.rpc("start_ai_use", { p_user: user.id, p_kind: "chip" });
+    if (turnError || !turn) throw new Error(`Could not check Chip limits: ${turnError?.message}`);
+    if (!turn.ok) {
+      const code = turn.code === "month_limit" ? (turn.plan === "free" ? "month_free" : "month_pro") : turn.code;
+      const why = LIMIT_MESSAGES[code] ?? LIMIT_MESSAGES.busy;
+      return new Response(JSON.stringify({ error: why.error, code }), {
+        status: why.status, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    uncount = async () => { await supabase.from("ai_uses").delete().eq("id", turn.use_id); };
 
     let systemPrompt: string;
     let aiConfig: AIConfig;
@@ -887,19 +921,12 @@ ${priceComparisons}
     });
   } catch (e) {
     console.error("chip-chat error:", e);
-    const msg = e instanceof Error ? e.message : "Unknown error";
-    if (msg === "RATE_LIMIT") {
-      return new Response(JSON.stringify({ error: "Rate limit exceeded. Please try again in a moment." }), {
-        status: 429, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
+    await uncount();
+    if (e instanceof Error && e.message === "PAYMENT_REQUIRED") {
+      console.error("OUT OF AI CREDITS: Chip can't answer until the Lovable workspace has credits.");
     }
-    if (msg === "PAYMENT_REQUIRED") {
-      return new Response(JSON.stringify({ error: "AI credits exhausted. Please add funds in Settings." }), {
-        status: 402, headers: { ...corsHeaders, "Content-Type": "application/json" },
-      });
-    }
-    return new Response(JSON.stringify({ error: msg }), {
-      status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+    return new Response(JSON.stringify({ error: "Chip is down right now. Try again in a few minutes. That one didn’t count.", code: "ai_down" }), {
+      status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
 });
