@@ -28,10 +28,12 @@ function useRunUp(target: number | null, run: number) {
       return;
     }
     lastRun.current = run;
-    const start = performance.now();
+    // Timed from the first frame. A frame can be stamped earlier than performance.now(), which ran the sum below zero.
+    let start: number | null = null;
     let frame = 0;
     const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / 620);
+      if (start === null) start = now;
+      const t = Math.min(1, Math.max(0, (now - start) / 620));
       setShown(target * (1 - Math.pow(1 - t, 4)));
       if (t < 1) frame = requestAnimationFrame(tick);
     };
