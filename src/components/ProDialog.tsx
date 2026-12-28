@@ -30,6 +30,8 @@ export default function ProDialog({ open, onOpenChange, forChip }: ProDialogProp
     setError("");
     try {
       await openCheckout();
+      // This has to go once the payment page is up. An open dialog blocks taps on everything outside it.
+      onOpenChange(false);
     } catch {
       setError("The payment page didn’t open. Try again in a minute.");
     }

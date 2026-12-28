@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { queryClient } from "@/lib/query-client";
 
@@ -58,7 +59,14 @@ async function refreshPlanUntilPro() {
       const isPro = queryClient
         .getQueriesData<{ plan?: string }>({ queryKey: ["receipt-plan"] })
         .some(([, plan]) => plan?.plan === "pro");
-      if (isPro || Date.now() >= stopAt) return;
+      if (isPro) {
+        toast.success(`You’re on Pro. You can read up to ${PRO.receiptsPerMonth} receipts a month.`);
+        return;
+      }
+      if (Date.now() >= stopAt) {
+        toast("Your payment went through. Pro will show up here in a minute or two.");
+        return;
+      }
       await new Promise((r) => setTimeout(r, 2000));
     }
   } finally {
