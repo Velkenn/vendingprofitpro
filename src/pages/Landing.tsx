@@ -1,362 +1,420 @@
-import { useState, useEffect, useRef, ReactNode } from "react";
+import { useEffect, useState } from "react";
+import type { CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
-import { Receipt, BarChart3, Bot, Monitor, Camera, Smartphone, ArrowRight, CheckCircle, Zap, Shield } from "lucide-react";
+import { Machine } from "@/components/landing/Machine";
+import { Product, ProductSprite } from "@/components/landing/ProductArt";
+import { Item, coins, dollars, each, inSentence, itemById, keeps } from "@/components/landing/items";
+import "@/components/landing/landing.css";
 
-function useInView(threshold = 0.15) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [inView, setInView] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const o = new IntersectionObserver(([e]) => { if (e.isIntersecting) setInView(true); }, { threshold });
-    o.observe(el);
-    return () => o.disconnect();
-  }, [threshold]);
-  return { ref, inView };
+const SIGN_UP = "/auth?mode=signup";
+const SIGN_IN = "/auth";
+
+/** Items on each of Stephen's 135 store receipts, January to August 2026, oldest first. */
+const RECEIPTS = [
+  4, 48, 31, 15, 18, 55, 32, 1, 39, 8, 19, 13, 55, 12, 13, 21, 11, 4, 34, 1, 1, 20, 40, 21, 38, 27, 12, 35, 31, 17, 15, 1, 48, 19,
+  37, 16, 27, 6, 39, 30, 23, 32, 3, 2, 17, 3, 13, 67, 10, 11, 8, 35, 19, 40, 35, 21, 22, 41, 17, 39, 11, 32, 21, 27, 13, 1, 9, 14,
+  7, 12, 48, 9, 11, 14, 27, 24, 10, 16, 9, 21, 10, 31, 26, 6, 13, 32, 20, 32, 35, 9, 11, 24, 24, 10, 40, 10, 23, 26, 13, 31, 20,
+  18, 28, 18, 15, 18, 16, 11, 19, 12, 15, 17, 12, 9, 36, 24, 35, 13, 23, 32, 22, 23, 32, 17, 21, 50, 23, 12, 15, 16, 26, 12, 12,
+  9, 28,
+];
+
+const TWO_DOLLAR_ITEMS = [itemById("candy"), itemById("bun"), itemById("rings")];
+
+const SAMPLE_RECEIPT = [
+  { line: "ONION RINGS 50CT", paid: 18.98, count: 50 },
+  { line: "CHIPS VARIETY 50CT", paid: 18.48, count: 50 },
+  { line: "HONEY BUNS 12CT", paid: 7.18, count: 12 },
+  { line: "CANDY BARS 48CT", paid: 52.48, count: 48 },
+  { line: "ENERGY 16OZ 24PK", paid: 42.48, count: 24 },
+];
+
+const COMPARE: [string, string, string, string][] = [
+  ["What each item cost you", "Read from the receipt", "You work it out", "You type it in"],
+  ["What you keep on each one", "Yes", "If you build it", "Once costs are in"],
+  ["Sales as they happen", "No, you log totals", "No", "Yes"],
+  ["Sales by slot", "No", "No", "Yes"],
+  ["Machines that only take cash", "Yes", "Yes", "Needs a reader"],
+];
+
+const QUESTIONS: [string, string][] = [
+  [
+    "Does it connect to my card reader?",
+    "No. You type in the cash and card totals when you collect. That means it works the same with Nayax, Cantaloupe or a machine that only takes cash.",
+  ],
+  [
+    "Which stores can it read?",
+    "Sam’s Club, Walmart, Costco, Target, Kroger and most stores that give you a printed or PDF receipt. If one won’t read, you can add the items by hand.",
+  ],
+  [
+    "Do I need an AI key?",
+    "For photos, yes. You add your own AI key in Settings, and that company bills you for what you use. PDF receipts from Sam’s Club and Walmart can be read without one, and Chip works without one too.",
+  ],
+  ["What does it cost?", "Nothing right now. There’s no trial clock and nowhere to put a card."],
+  [
+    "Can I bring in my spreadsheet?",
+    "Yes. Use the CSV template: date, store, product, units, total cost and sell price. You can also export your receipts, items and products whenever you want.",
+  ],
+  [
+    "Is there an app to download?",
+    "It runs in your phone’s browser. Add it to your home screen and it opens like any other app.",
+  ],
+  ["Who can see my numbers?", "Your receipts and sales are tied to your login. Other operators can’t see them."],
+];
+
+/** True when this browser may already be signed in, or is arriving from a confirmation email. */
+function mayBeSignedIn() {
+  try {
+    if (/access_token=|[?&]code=/.test(window.location.href)) return true;
+    return Object.keys(localStorage).some((k) => k.startsWith("sb-") && k.endsWith("-auth-token"));
+  } catch {
+    return false;
+  }
 }
 
-function FadeIn({ children, delay = 0, className = "" }: { children: ReactNode; delay?: number; className?: string }) {
-  const { ref, inView } = useInView();
+/** Bars drawn to the price on the tag: what the item cost, then what is left. */
+const PriceBars = ({ items }: { items: Item[] }) => {
+  const top = Math.max(...items.map((i) => i.price));
   return (
-    <div
-      ref={ref}
-      className={className}
-      style={{
-        opacity: inView ? 1 : 0,
-        transform: inView ? "translateY(0)" : "translateY(24px)",
-        transition: `opacity 0.6s ease ${delay}s, transform 0.6s ease ${delay}s`,
-      }}
-    >
-      {children}
-    </div>
+    <ul className="vt-bars">
+      {items.map((i) => (
+        <li key={i.id}>
+          <Product id={i.id} />
+          <span className="vt-bar-name">
+            {i.name}
+            <span className="vt-price">{dollars(i.price)}</span>
+          </span>
+          <span className="vt-bar" style={{ width: `${(i.price / top) * 100}%` }}>
+            <span className="vt-bar-cost" style={{ flexGrow: each(i) }}>
+              {coins(each(i))}
+              <span className="vt-wide"> cost</span>
+            </span>
+            <span className="vt-bar-keep" style={{ flexGrow: keeps(i) }}>
+              keep {coins(keeps(i))}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
   );
-}
+};
 
-const features = [
-  { icon: Camera, title: "Receipt Parsing", desc: "AI reads every receipt. Sam's Club, Walmart, Costco, Amazon — photo or PDF." },
-  { icon: BarChart3, title: "SKU Profit Tracking", desc: "True cost, unit profit, and margin over time. Know what's actually making money." },
-  { icon: Monitor, title: "Machine Management", desc: "Track revenue, cash vs credit split, and flag inactive machines." },
-  { icon: Receipt, title: "Business Stats", desc: "Full analytics with performance rankings for best and worst SKUs." },
-  { icon: Bot, title: "Chip AI Assistant", desc: "Ask your data anything in plain English. Proactive insights included." },
-  { icon: Smartphone, title: "Works Like an App", desc: "Install to your home screen. No app store needed. iOS & Android." },
-];
-
-const steps = [
-  { num: "1", title: "Sign up at vendingtrackr.com", desc: "Create your free account. No credit card required." },
-  { num: "2", title: "Add a free Gemini API key", desc: "Get a free key from Google AI Studio in 2 minutes." },
-  { num: "3", title: "Upload your first receipt", desc: "Photo or PDF from any store. AI extracts every line item." },
-  { num: "4", title: "Enter your sell prices", desc: "Tell VendingTrackr what you charge. It calculates profit." },
-  { num: "5", title: "Ask Chip anything", desc: "Your vending business advisor is ready." },
-];
-
-const chipConversations = [
-  { q: "What store do I go to most?", a: "You visit Walmart the most." },
-  { q: "What's my most profitable SKU?", a: "Frito-Lay Chips at $1.50 profit per unit." },
-  { q: "How was March vs February?", a: "March was your best month yet!" },
-];
+const Start = ({ className = "" }: { className?: string }) => (
+  <Link to={SIGN_UP} className={`vt-start ${className}`}>
+    Start free
+  </Link>
+);
 
 export default function Landing() {
   const { session, loading } = useAuth();
   const navigate = useNavigate();
-  const [scrolled, setScrolled] = useState(false);
+  const [checkFirst] = useState(mayBeSignedIn);
+  const [vended, setVended] = useState<Item>(itemById("rings"));
 
   useEffect(() => {
-    if (!loading && session) {
-      navigate("/app", { replace: true });
-    }
+    if (!loading && session) navigate("/app", { replace: true });
   }, [session, loading, navigate]);
 
-  useEffect(() => {
-    const h = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", h);
-    return () => window.removeEventListener("scroll", h);
-  }, []);
-
-  if (loading || session) {
+  if (session || (loading && checkFirst)) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading...</div>;
   }
 
   return (
-    <div className="min-h-screen" style={{ fontFamily: "'DM Sans', system-ui, sans-serif" }}>
-      {/* Nav */}
-      <nav
-        className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 py-3.5 transition-all duration-300"
-        style={{
-          background: scrolled ? "rgba(247,251,248,0.96)" : "hsl(153, 60%, 33%)",
-          backdropFilter: scrolled ? "blur(12px)" : "none",
-          borderBottom: scrolled ? "1px solid hsl(153, 20%, 85%)" : "none",
-        }}
-      >
-        <span
-          className="text-lg font-extrabold"
-          style={{
-            fontFamily: "'Fraunces', Georgia, serif",
-            color: scrolled ? "hsl(153, 60%, 33%)" : "#fff",
-          }}
-        >
-          VendingTrackr
-        </span>
-        <Link
-          to="/auth"
-          className="rounded-full px-5 py-2 text-sm font-bold transition-colors"
-          style={{
-            background: scrolled ? "hsl(153, 60%, 33%)" : "#fff",
-            color: scrolled ? "#fff" : "hsl(153, 60%, 33%)",
-          }}
-        >
-          Try It Free
-        </Link>
-      </nav>
+    <div className="vt">
+      <ProductSprite />
 
-      {/* Hero */}
-      <section
-        className="pt-24 pb-16 px-5 text-center"
-        style={{ background: "linear-gradient(135deg, #0d5c2a 0%, hsl(153, 60%, 33%) 100%)" }}
-      >
-        <FadeIn>
-          <span className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold text-white/90 mb-5"
-            style={{ background: "rgba(255,255,255,0.15)" }}>
-            <Zap className="h-3 w-3" /> Built for Vending Operators
-          </span>
-          <h1
-            className="text-white leading-tight mb-4"
-            style={{
-              fontFamily: "'Fraunces', Georgia, serif",
-              fontSize: "clamp(32px, 8vw, 52px)",
-              fontWeight: 800,
-              letterSpacing: -0.5,
-            }}
-          >
-            Data, Not Guesswork,
-            <br />
-            for Your Vending Business
-          </h1>
-          <p className="text-white/80 mb-8 max-w-lg mx-auto" style={{ fontSize: "clamp(14px, 3.5vw, 17px)", lineHeight: 1.6 }}>
-            AI-powered profit tracking built for vending machine operators. Snap a receipt, see your real margins.
-          </p>
-          <Link
-            to="/auth"
-            className="inline-flex items-center gap-2 rounded-full px-8 py-3.5 text-base font-bold transition-transform hover:scale-105"
-            style={{ background: "#0f1a12", color: "#fff" }}
-          >
-            Start Tracking Free <ArrowRight className="h-4 w-4" />
-          </Link>
-          <p className="text-white/50 text-xs mt-4">app.vendingtrackr.com · No credit card needed</p>
-        </FadeIn>
-      </section>
-
-      {/* Stats Row */}
-      <FadeIn>
-        <div className="grid grid-cols-3 gap-3 max-w-lg mx-auto px-5 -mt-6">
-          {[
-            { label: "Receipts Parsed", value: "10,000+" },
-            { label: "Avg Time Saved", value: "5 hrs/wk" },
-            { label: "SKUs Tracked", value: "2,500+" },
-          ].map((s) => (
-            <div key={s.label} className="rounded-xl bg-white p-3 text-center shadow-md">
-              <p className="text-lg font-bold" style={{ color: "hsl(153, 60%, 33%)" }}>{s.value}</p>
-              <p className="text-[10px] text-gray-500">{s.label}</p>
-            </div>
-          ))}
-        </div>
-      </FadeIn>
-
-      {/* Problem / Solution */}
-      <section className="px-5 py-16 max-w-lg mx-auto space-y-4">
-        <FadeIn>
-          <h2 className="text-center text-xl font-bold mb-6" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>
-            The Vending Operator's Dilemma
-          </h2>
-        </FadeIn>
-        <FadeIn delay={0.1}>
-          <div className="rounded-xl border border-red-200 bg-red-50 p-5">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-red-500">Problem</span>
-            <p className="text-sm font-semibold mt-2 text-gray-800">Spreadsheets Take Forever. No Insights.</p>
-            <p className="text-xs text-gray-500 mt-1">Manual data entry, no profit per SKU, no idea what's working.</p>
-          </div>
-        </FadeIn>
-        <FadeIn delay={0.15}>
-          <div className="rounded-xl border border-red-200 bg-red-50 p-5">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-red-500">Problem</span>
-            <p className="text-sm font-semibold mt-2 text-gray-800">Enterprise Software Costs Hundreds & Requires Hardware</p>
-            <p className="text-xs text-gray-500 mt-1">Cantaloupe, Parlevel — $200+/mo per machine. Overkill for most operators.</p>
-          </div>
-        </FadeIn>
-        <FadeIn delay={0.2}>
-          <div className="rounded-xl border p-5" style={{ borderColor: "hsl(153, 30%, 80%)", background: "hsl(153, 60%, 97%)" }}>
-            <span className="text-[10px] font-bold uppercase tracking-widest" style={{ color: "hsl(153, 60%, 33%)" }}>Solution</span>
-            <p className="text-sm font-semibold mt-2 text-gray-800">Built for vending operators</p>
-            <p className="text-xs text-gray-500 mt-1">Upload a receipt. See your profit. Ask Chip anything. Free to start.</p>
-          </div>
-        </FadeIn>
-      </section>
-
-      {/* Features */}
-      <section className="px-5 py-16" style={{ background: "#f0faf4" }}>
-        <FadeIn>
-          <div className="text-center mb-10">
-            <span className="text-[10px] font-bold uppercase tracking-widest" style={{ color: "hsl(153, 60%, 33%)" }}>Features</span>
-            <h2 className="text-xl font-bold mt-2" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>
-              Every feature solves a real problem
-            </h2>
-          </div>
-        </FadeIn>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl mx-auto">
-          {features.map((f, i) => (
-            <FadeIn key={f.title} delay={i * 0.08}>
-              <div className="rounded-xl bg-white p-5 shadow-sm border border-gray-100">
-                <f.icon className="h-6 w-6 mb-3" style={{ color: "hsl(153, 60%, 33%)" }} />
-                <p className="font-semibold text-sm mb-1">{f.title}</p>
-                <p className="text-xs text-gray-500 leading-relaxed">{f.desc}</p>
-              </div>
-            </FadeIn>
-          ))}
-        </div>
-      </section>
-
-      {/* Chip AI Section */}
-      <section className="px-5 py-16 max-w-lg mx-auto">
-        <FadeIn>
-          <div className="text-center mb-8">
-            <span className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white mb-3"
-              style={{ background: "hsl(153, 60%, 33%)" }}>
-              CHIP
-            </span>
-            <h2 className="text-xl font-bold" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>
-              Your AI Vending Advisor
-            </h2>
-            <p className="text-xs text-gray-500 mt-2">Chip has full access to your data and answers questions in plain English.</p>
-          </div>
-        </FadeIn>
-        <FadeIn delay={0.1}>
-          <div className="rounded-2xl border p-5 space-y-4" style={{ background: "#f7fbf8", borderColor: "hsl(153, 20%, 85%)" }}>
-            <div className="flex items-center gap-2 mb-2">
-              <div className="h-8 w-8 rounded-full flex items-center justify-center" style={{ background: "hsl(153, 60%, 33%)" }}>
-                <Bot className="h-4 w-4 text-white" />
-              </div>
+      {/* The top of the machine: what it does, and the shelves that prove it */}
+      <main>
+        <section className="vt-machine">
+          <div className="vt-wrap">
+            <nav className="vt-nav" aria-label="Main">
+              <span className="vt-name">
+                <span aria-hidden>VT</span>VendingTrackr
+              </span>
+              <a href="#receipts" className="vt-nav-more">
+                How it works
+              </a>
+              <a href="#questions" className="vt-nav-more">
+                Questions
+              </a>
+              <Link to={SIGN_IN}>Sign in</Link>
+            </nav>
+            <div className="vt-top">
+              <h1>Know what you keep on every item in your vending machine</h1>
               <div>
-                <p className="text-sm font-semibold">Chip</p>
-                <p className="text-[10px] text-gray-400">Your vending business assistant</p>
+                <p className="vt-lead">
+                  Upload your store receipts. VendingTrackr works out what each snack and drink cost you, then shows what’s left
+                  when it sells.
+                </p>
+                <div className="vt-act">
+                  <Start />
+                  <p>No credit card, no hardware, works with any machine</p>
+                </div>
               </div>
             </div>
-            {chipConversations.map((c, i) => (
-              <div key={i} className="space-y-2">
-                <div className="flex justify-end">
-                  <div className="rounded-2xl rounded-br-md px-4 py-2 text-sm" style={{ background: "hsl(153, 60%, 33%)", color: "#fff" }}>
-                    {c.q}
-                  </div>
-                </div>
-                <div className="flex justify-start">
-                  <div className="rounded-2xl rounded-bl-md bg-white px-4 py-2 text-sm border border-gray-100 shadow-sm text-gray-700">
-                    {c.a}
-                  </div>
-                </div>
-              </div>
-            ))}
+            <Machine onVend={setVended} />
           </div>
-        </FadeIn>
-      </section>
+        </section>
 
-      {/* How It Works */}
-      <section className="px-5 py-16" style={{ background: "#f0faf4" }}>
-        <FadeIn>
-          <div className="text-center mb-10">
-            <h2 className="text-xl font-bold" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>Up and running in minutes</h2>
-            <p className="text-xs text-gray-500 mt-2">No complicated setup. No hardware required.</p>
+        {/* Real use, drawn from his own receipts */}
+        <section className="vt-proof">
+          <div className="vt-wrap">
+            <div
+              className="vt-strips"
+              role="img"
+              aria-label="135 strips of receipt paper, one for each trip to the store from January to August 2026. The longest has 67 items on it."
+            >
+              {RECEIPTS.map((n, i) => (
+                <i key={i} style={{ "--n": n } as CSSProperties} />
+              ))}
+            </div>
+            <div className="vt-pair">
+              <h2>I ran 135 of my own receipts through it</h2>
+              <div className="vt-copy">
+                <p>
+                  I’m Stephen. I run three machines in North Texas and built VendingTrackr for them. These are my store receipts
+                  from January to August 2026, and they came to 17,670 snacks and drinks.
+                </p>
+                <p>Each strip is one trip to the store. The longer it is, the fuller the cart was.</p>
+              </div>
+            </div>
           </div>
-        </FadeIn>
-        <div className="max-w-lg mx-auto space-y-3">
-          {steps.map((s, i) => (
-            <FadeIn key={s.num} delay={i * 0.08}>
-              <div className="flex items-start gap-4 rounded-xl bg-white p-4 shadow-sm border border-gray-100">
-                <div
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white"
-                  style={{ background: "hsl(153, 60%, 33%)" }}
-                >
-                  {s.num}
-                </div>
-                <div>
-                  <p className="text-sm font-semibold">{s.title}</p>
-                  <p className="text-xs text-gray-500 mt-0.5">{s.desc}</p>
+        </section>
+
+        {/* The reason to care, in three items */}
+        <section className="vt-same">
+          <div className="vt-wrap">
+            <h2>All three sell for $2.00</h2>
+            <PriceBars items={TWO_DOLLAR_ITEMS} />
+            <p className="vt-same-copy">
+              The candy bar costs me $1.09 to put in the machine. The onion rings cost 38¢. Sell 100 of each and the onion rings
+              leave you $71 more.
+            </p>
+            <h3>My $8.00 sub keeps less than my $5.00 jerky</h3>
+            <PriceBars items={[itemById("sub"), itemById("jerky")]} />
+          </div>
+        </section>
+
+        {/* Where the numbers come from */}
+        <section className="vt-feed" id="receipts">
+          <div className="vt-wrap vt-feed-grid">
+            <div className="vt-copy">
+              <h2>Feed it your store receipts</h2>
+              <p>
+                Upload the PDF or take a photo. VendingTrackr reads the lines, splits each box into singles and updates what that
+                item costs you. It handles Sam’s Club, Walmart, Costco, Target, Kroger and more.
+              </p>
+              <p>
+                Pack sizes are what it gets wrong most, so check them the first time you buy something. Fix one and it uses your
+                number from then on.
+              </p>
+              <p className="vt-note">
+                Photos need your own AI key, which you add in Settings. Sam’s Club and Walmart PDFs don’t.
+              </p>
+            </div>
+            <figure className="vt-paper-wrap">
+              <div className="vt-paper">
+                <p className="vt-paper-head">
+                  WAREHOUSE CLUB
+                  <br />
+                  11/25/2026 6:02 PM
+                </p>
+                <ul>
+                  {SAMPLE_RECEIPT.map((r) => (
+                    <li key={r.line}>
+                      <span className="vt-paper-line">
+                        <span>{r.line}</span>
+                        <span>{r.paid.toFixed(2)}</span>
+                      </span>
+                      <span className="vt-each">{coins(r.paid / r.count)} each</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="vt-paper-line vt-paper-total">
+                  <span>TOTAL</span>
+                  <span>{SAMPLE_RECEIPT.reduce((s, r) => s + r.paid, 0).toFixed(2)}</span>
+                </p>
+              </div>
+              <div className="vt-slot-plate" aria-hidden />
+              <figcaption>Sample receipt</figcaption>
+            </figure>
+          </div>
+        </section>
+
+        {/* The app itself */}
+        <section className="vt-app">
+          <div className="vt-wrap">
+            <h2>What shows up on your phone</h2>
+            <div className="vt-screens">
+              <figure className="vt-screen-tall">
+                <figcaption>
+                  <h3>Which items earn their slot</h3>
+                  <p>Every product, with what one costs you and what one keeps.</p>
+                </figcaption>
+                <img
+                  src="/landing/items.webp"
+                  width="750"
+                  height="1143"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The product list in the app. Onion rings cost 38 cents a unit and make $1.62 profit. Caramel candy bars cost $1.09 and make 91 cents."
+                />
+              </figure>
+              <figure>
+                <figcaption>
+                  <h3>Whether the month made money</h3>
+                  <p>Log the cash and card totals from each machine and the app takes off what you spent on stock.</p>
+                </figcaption>
+                <img
+                  src="/landing/month.webp"
+                  width="840"
+                  height="554"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The home screen in the app. November profit $2,714.78, from $4,763.00 in sales and $2,048.22 spent on stock."
+                />
+              </figure>
+              <figure>
+                <figcaption>
+                  <h3>What a restock should bring back</h3>
+                  <p>Each receipt shows the profit in it if everything sells.</p>
+                </figcaption>
+                <img
+                  src="/landing/receipts.webp"
+                  width="840"
+                  height="814"
+                  loading="lazy"
+                  decoding="async"
+                  alt="The receipts list in the app. A $384.68 Sam’s Club receipt has an estimated profit of $775.32."
+                />
+              </figure>
+            </div>
+            <p className="vt-sample">Real screens, sample numbers</p>
+          </div>
+        </section>
+
+        <section className="vt-chip">
+          <div className="vt-wrap vt-chip-grid">
+            <div className="vt-copy">
+              <h2>Ask Chip instead of digging</h2>
+              <p>
+                Chip is the AI assistant inside the app. It can see your receipts, products and machine sales, so you can ask it
+                the way you’d ask a business partner.
+              </p>
+              <ul>
+                <li>What is my most profitable item?</li>
+                <li>Which machine is doing best?</li>
+                <li>What should I restock soon?</li>
+              </ul>
+            </div>
+            <figure>
+              <img
+                src="/landing/chip.webp"
+                width="840"
+                height="981"
+                loading="lazy"
+                decoding="async"
+                alt="A sample chat. Asked what to stop buying, Chip lists the three weakest items by profit: sandwich crackers, sweet tea and chocolate milk. It suggests giving one cracker row to onion rings."
+              />
+              <figcaption>Sample conversation</figcaption>
+            </figure>
+          </div>
+        </section>
+
+        {/* An honest look at the alternatives */}
+        <section className="vt-compare">
+          <div className="vt-wrap">
+            <h2>Compared to a spreadsheet or card reader</h2>
+            <table>
+              <thead>
+                <tr>
+                  <td />
+                  <th scope="col">VendingTrackr</th>
+                  <th scope="col">Spreadsheet</th>
+                  <th scope="col">Card reader site</th>
+                </tr>
+              </thead>
+              <tbody>
+                {COMPARE.map(([what, ...cells]) => (
+                  <tr key={what}>
+                    <th scope="row">{what}</th>
+                    {cells.map((c, i) => (
+                      <td key={i}>{c}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="vt-compare-copy">
+              <p>
+                If your card reader already shows sales by slot, keep it. VendingTrackr covers the other half, which is what the
+                stock cost you.
+              </p>
+              <p>
+                And if you run 50 machines with route drivers and a warehouse, you need a full vending management system, not
+                this.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <section className="vt-faq" id="questions">
+          <div className="vt-wrap vt-faq-grid">
+            <h2>Questions before you start</h2>
+            <div>
+              {QUESTIONS.map(([q, a], i) => (
+                <details key={q} open={i === 0}>
+                  <summary>
+                    {q}
+                    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden>
+                      <path
+                        d="M4 7l6 6 6-6"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </summary>
+                  <p>{a}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+        {/* The bottom of the machine: whatever the visitor vended is waiting here */}
+        <section className="vt-base">
+          <div className="vt-wrap vt-base-grid">
+            <div>
+              <h2>Start with your last store receipt</h2>
+              <p className="vt-lead">
+                Make an account, upload one receipt and set your sell prices. You’ll see what you keep on everything in that cart.
+              </p>
+              <div className="vt-act">
+                <Start />
+                <p>Free right now</p>
+              </div>
+            </div>
+            <figure className="vt-bin-wrap">
+              <div className="vt-bin" aria-hidden>
+                <Product id={vended.id} className={`vt-bin-item is-${vended.id}`} />
+                <div className="vt-flap">
+                  <span>Push</span>
                 </div>
               </div>
-            </FadeIn>
-          ))}
+              <figcaption>Don’t forget your {inSentence(vended)}</figcaption>
+            </figure>
+          </div>
+        </section>
+      </main>
+
+      <footer className="vt-kick">
+        <div className="vt-wrap">
+          <span>© 2026 VendingTrackr</span>
+          <span>Built by a vending operator in North Texas</span>
+          <Link to={SIGN_IN}>Sign in</Link>
         </div>
-      </section>
-
-      {/* Tech Stack / Powered By */}
-      <FadeIn>
-        <section className="px-5 py-12 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-4">Powered by</p>
-          <div className="flex items-center justify-center gap-6 text-gray-400">
-            <div className="flex items-center gap-1.5">
-              <Shield className="h-5 w-5" />
-              <span className="text-xs font-semibold">Supabase</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Zap className="h-5 w-5" />
-              <span className="text-xs font-semibold">Google Gemini</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <CheckCircle className="h-5 w-5" />
-              <span className="text-xs font-semibold">React</span>
-            </div>
-          </div>
-        </section>
-      </FadeIn>
-
-      {/* Testimonial */}
-      <FadeIn>
-        <section className="px-5 py-12 max-w-lg mx-auto text-center">
-          <blockquote className="text-sm italic text-gray-600 leading-relaxed">
-            "I had no idea which products were actually making me money. VendingTrackr shows me exactly where my profit is — and where I'm losing it."
-          </blockquote>
-          <p className="text-xs text-gray-400 mt-3">Vending operator · 12 machines</p>
-        </section>
-      </FadeIn>
-
-      {/* Final CTA */}
-      <section
-        className="px-5 py-16 text-center"
-        style={{ background: "linear-gradient(135deg, #0d5c2a 0%, hsl(153, 60%, 33%) 100%)" }}
-      >
-        <FadeIn>
-          <h2
-            className="text-white text-2xl font-bold mb-3"
-            style={{ fontFamily: "'Fraunces', Georgia, serif" }}
-          >
-            Ready to know your numbers?
-          </h2>
-          <p className="text-white/70 text-sm mb-8 max-w-md mx-auto">
-            No complicated setup. No hardware required. Just snap a receipt and go.
-          </p>
-          <Link
-            to="/auth"
-            className="inline-flex items-center gap-2 rounded-full px-8 py-3.5 text-base font-bold transition-transform hover:scale-105"
-            style={{ background: "#fff", color: "hsl(153, 60%, 33%)" }}
-          >
-            Start Tracking Free <ArrowRight className="h-4 w-4" />
-          </Link>
-          <p className="text-white/40 text-xs mt-4">app.vendingtrackr.com · No credit card needed</p>
-        </FadeIn>
-      </section>
-
-      {/* Footer */}
-      <footer className="px-5 py-8 text-center" style={{ background: "#0f1a12" }}>
-        <p
-          className="text-white/80 text-sm font-bold mb-2"
-          style={{ fontFamily: "'Fraunces', Georgia, serif" }}
-        >
-          VendingTrackr
-        </p>
-        <p className="text-white/40 text-xs">
-          VendingTrackr © {new Date().getFullYear()} · vendingtrackr.com
-        </p>
-        <p className="text-white/30 text-[10px] mt-1">
-          Built by a real vending operator in Michigan
-        </p>
       </footer>
     </div>
   );

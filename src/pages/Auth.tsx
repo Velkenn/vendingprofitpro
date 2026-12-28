@@ -11,7 +11,8 @@ import { useEffect } from "react";
 import { Receipt, LogIn, UserPlus } from "lucide-react";
 
 export default function Auth() {
-  const [isLogin, setIsLogin] = useState(true);
+  // "Start free" on the landing page links here with ?mode=signup, so new people see Create Account first.
+  const [isLogin, setIsLogin] = useState(() => new URLSearchParams(window.location.search).get("mode") !== "signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);

@@ -1,0 +1,5 @@
+Fonts on the VendingTrackr landing page. All are licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+archivo-semicondensed.woff2: Archivo, subset to one width. Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo)
+atkinson-next.woff2: Atkinson Hyperlegible Next, subset. Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)
+dseg7-classic-bold.woff2: DSEG7 Classic Bold, unmodified. Copyright (c) 2017, keshikan (http://www.keshikan.net), with Reserved Font Name "DSEG".
