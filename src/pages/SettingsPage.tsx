@@ -8,6 +8,9 @@ import { useToast } from "@/hooks/use-toast";
 import { LogOut, FileDown, Zap, Package, Shield } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import AISettingsDialog from "@/components/settings/AISettingsDialog";
+import ProDialog from "@/components/ProDialog";
+import { useReceiptPlan } from "@/hooks/use-receipt-plan";
+import { CHECKOUT_READY, openBillingPortal } from "@/lib/pro";
 
 const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -30,6 +33,12 @@ export default function SettingsPage() {
   const navigate = useNavigate();
   const [weekStart, setWeekStart] = useState("0");
   const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [proOpen, setProOpen] = useState(false);
+  const { plan } = useReceiptPlan();
+
+  const manageBilling = () =>
+    openBillingPortal().catch(() =>
+      toast({ title: "The billing page didn’t open", description: "Try again in a minute.", variant: "destructive" }));
 
   useEffect(() => {
     if (!user) return;
@@ -104,20 +113,48 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      {/* AI Settings */}
-      <Card className="border-0 shadow-sm mb-4">
-        <CardContent className="p-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="font-medium text-sm">AI Settings</p>
-              <p className="text-xs text-muted-foreground">Connect your AI provider for receipt parsing</p>
+      {/* Plan */}
+      {plan && plan.plan !== "own_key" && (
+        <Card className="border-0 shadow-sm mb-4">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="font-medium text-sm">{plan.plan === "pro" ? "Pro" : "Free plan"}</p>
+                <p className="text-xs text-muted-foreground">
+                  {plan.plan === "pro"
+                    ? `${plan.used} of ${plan.limit} receipts read this month`
+                    : `${plan.used} of ${plan.limit} free receipts used`}
+                </p>
+              </div>
+              {plan.plan === "free" && <Button size="sm" onClick={() => setProOpen(true)}>Get Pro</Button>}
+              {plan.plan === "pro" && plan.pro_until && CHECKOUT_READY && (
+                <Button size="sm" variant="outline" onClick={manageBilling}>Manage or cancel</Button>
+              )}
             </div>
-            <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAiSettingsOpen(true)}>
-              <Zap className="h-4 w-4" /> Configure
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Your own AI key: only for accounts that added one before receipts had a built-in AI */}
+      {plan?.may_use_own_key && (
+        <Card className="border-0 shadow-sm mb-4">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="font-medium text-sm">Your AI key</p>
+                <p className="text-xs text-muted-foreground">
+                  {plan.plan === "own_key"
+                    ? "Your receipts are read with your own Gemini key, with no monthly limit"
+                    : "Add your Gemini key to read receipts with no monthly limit"}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" className="gap-1.5" onClick={() => setAiSettingsOpen(true)}>
+                <Zap className="h-4 w-4" /> Change
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card className="border-0 shadow-sm mb-4">
         <CardContent className="p-4 space-y-3">
@@ -156,6 +193,7 @@ export default function SettingsPage() {
       </Button>
 
       <AISettingsDialog open={aiSettingsOpen} onOpenChange={setAiSettingsOpen} />
+      <ProDialog open={proOpen} onOpenChange={setProOpen} />
     </div>
   );
 }

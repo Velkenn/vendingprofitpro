@@ -13,6 +13,10 @@ import { format, parseISO } from "date-fns";
 import { getReceiptStatus } from "@/lib/receipt-status";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cleanStoreDisplay } from "@/lib/utils";
+import ProDialog from "@/components/ProDialog";
+import ReceiptsLeft from "@/components/ReceiptsLeft";
+import { useReceiptPlan } from "@/hooks/use-receipt-plan";
+import { readReceipt } from "@/lib/read-receipt";
 
 type UploadState = "idle" | "uploading" | "parsing" | "done" | "error";
 
@@ -61,6 +65,8 @@ export default function Receipts() {
   const navigate = useNavigate();
   const fileRef = useRef<HTMLInputElement>(null);
   const csvRef = useRef<HTMLInputElement>(null);
+  const { freeUsedUp, refresh: refreshPlan } = useReceiptPlan();
+  const [proOpen, setProOpen] = useState(false);
   const [receipts, setReceipts] = useState<Tables<"receipts">[]>([]);
   const [loading, setLoading] = useState(true);
   const [receiptProfits, setReceiptProfits] = useState<Map<string, number>>(new Map());
@@ -153,7 +159,8 @@ export default function Receipts() {
   }, [stopPolling, loadReceipts]);
 
   const handleUploadClick = () => {
-    if (!uploadExpanded) setUploadExpanded(true);
+    if (freeUsedUp && uploadState === "idle") setProOpen(true);
+    else if (!uploadExpanded) setUploadExpanded(true);
     else fileRef.current?.click();
   };
 
@@ -175,33 +182,18 @@ export default function Receipts() {
       setUploadState("parsing");
       pollReceipt(newReceipt.id);
 
-      void supabase.functions
-        .invoke("parse-receipt", { body: { receipt_id: newReceipt.id, file_path: filePath } })
-        .then(async ({ error }) => {
-          if (!error) return;
-
-          let message = error.message || "Receipt parsing failed";
-          const response = (error as any)?.context;
-          if (response && typeof response.clone === "function") {
-            try {
-              const body = await response.clone().json();
-              if (body?.error) message = body.error;
-            } catch {
-              // Fall back to the default error message
-            }
-          }
-
-          stopPolling();
-          setUploadState("error");
-          setErrorMsg(message);
-          loadReceipts();
-        })
-        .catch((err: any) => {
-          stopPolling();
-          setUploadState("error");
-          setErrorMsg(err?.message || "Receipt parsing failed");
-        });
+      const failure = await readReceipt(newReceipt.id, filePath);
+      refreshPlan();
+      if (failure) {
+        stopPolling();
+        if (failure.removed) setUploadReceipt(null);
+        setUploadState("error");
+        setErrorMsg(failure.message);
+        if (failure.code === "free_used") setProOpen(true);
+        loadReceipts();
+      }
     } catch (err: any) {
+      stopPolling();
       setUploadState("error");
       setErrorMsg(err.message);
     }
@@ -305,6 +297,11 @@ export default function Receipts() {
         </div>
       </div>
 
+      <div className="mb-4 empty:hidden">
+        <ReceiptsLeft onGetPro={() => setProOpen(true)} />
+      </div>
+      <ProDialog open={proOpen} onOpenChange={setProOpen} />
+
       {/* CSV Import States */}
       {csvImporting && (
         <Card className="mb-4 border-0 shadow-sm">
@@ -393,7 +390,7 @@ export default function Receipts() {
                   <>
                     <UploadIcon className="h-10 w-10 text-muted-foreground" />
                     <p className="text-sm text-muted-foreground">Tap to select a receipt</p>
-                    <p className="text-xs text-muted-foreground">PDF from any store</p>
+                    <p className="text-xs text-muted-foreground">A photo or PDF from any store</p>
                     <Button variant="outline" size="sm" className="mt-2" onClick={(e) => { e.stopPropagation(); handleUploadReset(); }}>Cancel</Button>
                   </>
                 )}
@@ -468,7 +465,7 @@ export default function Receipts() {
         <Card className="border-0 shadow-sm">
           <CardContent className="flex flex-col items-center gap-3 p-8 text-center">
             <Receipt className="h-10 w-10 text-muted-foreground" />
-            <p className="text-sm text-muted-foreground">No receipts yet. Upload your first PDF!</p>
+            <p className="text-sm text-muted-foreground">No receipts yet. Upload a photo or PDF of your first one.</p>
           </CardContent>
         </Card>
       ) : (

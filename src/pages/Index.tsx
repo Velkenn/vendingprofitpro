@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 import { startOfMonth, endOfMonth, format, addMonths, subMonths, isSameMonth } from "date-fns";
 import { useSKUDetail } from "@/contexts/SKUDetailContext";
+import ProDialog from "@/components/ProDialog";
+import ReceiptsLeft from "@/components/ReceiptsLeft";
+import { useReceiptPlan } from "@/hooks/use-receipt-plan";
+import { readReceipt } from "@/lib/read-receipt";
 
 type UploadState = "idle" | "uploading" | "parsing" | "done" | "error";
 
@@ -32,6 +36,8 @@ export default function Index() {
   const navigate = useNavigate();
   const { openSKUDetail } = useSKUDetail();
   const fileRef = useRef<HTMLInputElement>(null);
+  const { freeUsedUp, refresh: refreshPlan } = useReceiptPlan();
+  const [proOpen, setProOpen] = useState(false);
 
   // Dashboard data
   const [totalRevenue, setTotalRevenue] = useState(0);
@@ -237,9 +243,18 @@ export default function Index() {
       setUploadReceipt(newReceipt);
       startProgressAnimation();
       setUploadState("parsing");
-      supabase.functions.invoke("parse-receipt", { body: { receipt_id: newReceipt.id, file_path: filePath } });
       pollReceipt(newReceipt.id);
+      const failure = await readReceipt(newReceipt.id, filePath);
+      refreshPlan();
+      if (failure) {
+        stopPolling();
+        if (failure.removed) setUploadReceipt(null);
+        setUploadState("error");
+        setErrorMsg(failure.message);
+        if (failure.code === "free_used") setProOpen(true);
+      }
     } catch (err: any) {
+      stopPolling();
       setUploadState("error");
       setErrorMsg(err.message);
     }
@@ -257,6 +272,7 @@ export default function Index() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+    e.target.value = ""; // so picking the same photo again still counts as a change
     if (f) { setFile(f); handleUpload(f); }
   };
 
@@ -375,7 +391,7 @@ export default function Index() {
       {/* Action Buttons */}
       {uploadState === "idle" && (
         <div className="grid grid-cols-2 gap-3">
-          <Button className="h-14 text-base gap-2" onClick={() => fileRef.current?.click()}>
+          <Button className="h-14 text-base gap-2" onClick={() => (freeUsedUp ? setProOpen(true) : fileRef.current?.click())}>
             <UploadIcon className="h-5 w-5" /> Upload Receipt
           </Button>
           <Button variant="outline" className="h-14 text-base gap-2" onClick={() => setSalesOpen(true)}>
@@ -383,6 +399,8 @@ export default function Index() {
           </Button>
         </div>
       )}
+      <ReceiptsLeft onGetPro={() => setProOpen(true)} />
+      <ProDialog open={proOpen} onOpenChange={setProOpen} />
 
       <input ref={fileRef} type="file" accept=".pdf,image/*" className="hidden" onChange={handleFileChange} />
 

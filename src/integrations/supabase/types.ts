@@ -497,6 +497,7 @@ export type Database = {
         }[]
       }
       is_admin_user: { Args: never; Returns: boolean }
+      my_receipt_plan: { Args: never; Returns: Json }
     }
     Enums: {
       parse_status_type: "PENDING" | "PARSED" | "PARTIAL_PARSE" | "FAILED"

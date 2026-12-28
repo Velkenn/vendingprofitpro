@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
+import { PRO } from "@/lib/pro";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { Machine } from "@/components/landing/Machine";
@@ -47,10 +48,10 @@ const QUESTIONS: [string, string][] = [
     "Sam’s Club, Walmart, Costco, Target, Kroger and most stores that give you a printed or PDF receipt. If one won’t read, you can add the items by hand.",
   ],
   [
-    "Do I need an AI key?",
-    "For photos, yes. You add your own AI key in Settings, and that company bills you for what you use. PDF receipts from Sam’s Club and Walmart can be read without one, and Chip works without one too.",
+    "What does it cost?",
+    `Your first ${PRO.freeReceipts} receipts are free, and you don’t need a card to start. After that, Pro is $${PRO.price} a month and reads up to ${PRO.receiptsPerMonth} receipts a month. Logging sales and importing a CSV don’t count toward either one.`,
   ],
-  ["What does it cost?", "Nothing right now. There’s no trial clock and nowhere to put a card."],
+  ["Can I cancel?", "Yes, any time, in Settings. Pro keeps working until the end of the month you paid for, and your data stays in your account."],
   [
     "Can I bring in my spreadsheet?",
     "Yes. Use the CSV template: date, store, product, units, total cost and sell price. You can also export your receipts, items and products whenever you want.",
@@ -209,7 +210,7 @@ export default function Landing() {
                 number from then on.
               </p>
               <p className="vt-note">
-                Photos need your own AI key, which you add in Settings. Sam’s Club and Walmart PDFs don’t.
+                {`The first ${PRO.freeReceipts} are free. After that, Pro is $${PRO.price} a month.`}
               </p>
             </div>
             <figure className="vt-paper-wrap">
@@ -393,7 +394,7 @@ export default function Landing() {
               </p>
               <div className="vt-act">
                 <Start />
-                <p>Free right now</p>
+                <p>{`First ${PRO.freeReceipts} receipts free`}</p>
               </div>
             </div>
             <figure className="vt-bin-wrap">
@@ -413,6 +414,9 @@ export default function Landing() {
         <div className="vt-wrap">
           <span>© 2026 VendingTrackr</span>
           <span>Built by a vending operator in North Texas</span>
+          <Link to="/privacy">Privacy</Link>
+          <Link to="/terms">Terms</Link>
+          <Link to="/refunds">Refunds</Link>
           <Link to={SIGN_IN}>Sign in</Link>
         </div>
       </footer>

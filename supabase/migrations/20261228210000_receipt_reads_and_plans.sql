@@ -1,0 +1,151 @@
+-- Free accounts get 3 receipts, then Pro. Everything here is written by the server only:
+-- people can see their own rows but can't change them.
+
+CREATE TABLE public.account_plans (
+  user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  plan text NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro')),
+  -- NULL means Pro doesn't run out (the owner, or someone given Pro).
+  pro_until timestamptz,
+  -- Accounts that were already using their own AI key before Pro existed. They keep it, with no receipt limit.
+  own_key boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.account_plans ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Users can view own plan" ON public.account_plans
+  FOR SELECT TO authenticated USING (auth.uid() = user_id);
+CREATE TRIGGER update_account_plans_updated_at BEFORE UPDATE ON public.account_plans
+  FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+-- One row per receipt someone asked us to read. receipt_id has no foreign key on purpose:
+-- deleting a receipt must not hand back a free read.
+CREATE TABLE public.receipt_reads (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  receipt_id uuid NOT NULL,
+  plan text NOT NULL CHECK (plan IN ('free', 'pro', 'own_key')),
+  status text NOT NULL DEFAULT 'started' CHECK (status IN ('started', 'done', 'failed')),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE public.receipt_reads ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Users can view own receipt reads" ON public.receipt_reads
+  FOR SELECT TO authenticated USING (auth.uid() = user_id);
+CREATE INDEX idx_receipt_reads_user_created ON public.receipt_reads (user_id, created_at DESC);
+CREATE INDEX idx_receipt_reads_free_created ON public.receipt_reads (created_at DESC) WHERE plan = 'free';
+
+REVOKE ALL ON public.account_plans, public.receipt_reads FROM anon, authenticated;
+GRANT SELECT ON public.account_plans, public.receipt_reads TO authenticated;
+GRANT ALL ON public.account_plans, public.receipt_reads TO service_role;
+
+-- Everyone who already saved an AI key keeps using it.
+INSERT INTO public.account_plans (user_id, own_key)
+SELECT DISTINCT s.user_id, true
+FROM public.ai_provider_settings s JOIN auth.users u ON u.id = s.user_id
+ON CONFLICT (user_id) DO UPDATE SET own_key = true;
+
+-- 'own_key', 'pro' or 'free'
+CREATE OR REPLACE FUNCTION public.plan_for(p_user uuid)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE
+    WHEN a.own_key AND EXISTS (SELECT 1 FROM ai_provider_settings s WHERE s.user_id = p_user) THEN 'own_key'
+    WHEN a.plan = 'pro' AND (a.pro_until IS NULL OR a.pro_until > now()) THEN 'pro'
+    ELSE 'free'
+  END
+  FROM (SELECT 1) one LEFT JOIN account_plans a ON a.user_id = p_user;
+$$;
+
+-- Limits live here and nowhere else. The app reads them through my_receipt_plan().
+CREATE OR REPLACE FUNCTION public.receipt_limits()
+RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = public AS $$
+  SELECT jsonb_build_object(
+    'free_receipts', 3,        -- ever
+    'free_tries_per_day', 10,  -- failed photos don't use up a free receipt, so tries are capped
+    'free_site_per_day', 200,  -- all free accounts together, so a wave of sign-ups can't drain AI credits
+    'pro_per_month', 150,
+    'pro_per_day', 40,
+    'per_minute', 6
+  );
+$$;
+
+-- A read that never finished stops counting after 10 minutes.
+CREATE OR REPLACE FUNCTION public.receipts_used(p_user uuid, p_since timestamptz)
+RETURNS integer LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT count(*)::int FROM receipt_reads
+  WHERE user_id = p_user AND created_at >= p_since AND plan <> 'own_key'
+    AND (status = 'done' OR (status = 'started' AND created_at > now() - interval '10 minutes'));
+$$;
+
+-- Asks for permission to read one receipt. The lock stops several uploads at once from sharing the last one.
+CREATE OR REPLACE FUNCTION public.start_receipt_read(p_user uuid, p_receipt uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE
+  v_plan text;
+  v_max jsonb := receipt_limits();
+  v_id uuid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('receipt_read:' || p_user::text, 0));
+  v_plan := plan_for(p_user);
+
+  IF v_plan = 'free' AND receipts_used(p_user, '-infinity') >= (v_max->>'free_receipts')::int THEN
+    RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'free_used');
+  END IF;
+
+  IF (SELECT count(*) FROM receipt_reads WHERE user_id = p_user AND created_at > now() - interval '1 minute')
+     >= (v_max->>'per_minute')::int THEN
+    RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'too_fast');
+  END IF;
+
+  IF v_plan = 'free' THEN
+    IF (SELECT count(*) FROM receipt_reads WHERE user_id = p_user AND created_at > now() - interval '1 day')
+       >= (v_max->>'free_tries_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'day_limit');
+    END IF;
+    IF (SELECT count(*) FROM receipt_reads WHERE plan = 'free' AND created_at > now() - interval '1 day')
+       >= (v_max->>'free_site_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'busy');
+    END IF;
+  ELSIF v_plan = 'pro' THEN
+    IF (SELECT count(*) FROM receipt_reads WHERE user_id = p_user AND created_at > now() - interval '1 day')
+       >= (v_max->>'pro_per_day')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'day_limit');
+    END IF;
+    IF receipts_used(p_user, date_trunc('month', now())) >= (v_max->>'pro_per_month')::int THEN
+      RETURN jsonb_build_object('ok', false, 'plan', v_plan, 'code', 'month_limit');
+    END IF;
+  END IF;
+
+  INSERT INTO receipt_reads (user_id, receipt_id, plan) VALUES (p_user, p_receipt, v_plan) RETURNING id INTO v_id;
+  RETURN jsonb_build_object('ok', true, 'plan', v_plan, 'read_id', v_id);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.finish_receipt_read(p_read uuid, p_ok boolean)
+RETURNS void LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
+  UPDATE receipt_reads SET status = CASE WHEN p_ok THEN 'done' ELSE 'failed' END WHERE id = p_read AND status = 'started';
+$$;
+
+-- What the app shows the signed-in person about their own account.
+CREATE OR REPLACE FUNCTION public.my_receipt_plan()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT jsonb_build_object(
+    'plan', p.plan,
+    'used', CASE p.plan
+      WHEN 'free' THEN receipts_used(auth.uid(), '-infinity')
+      ELSE receipts_used(auth.uid(), date_trunc('month', now())) END,
+    'limit', CASE p.plan
+      WHEN 'free' THEN (receipt_limits()->>'free_receipts')::int
+      WHEN 'pro' THEN (receipt_limits()->>'pro_per_month')::int END,
+    'pro_until', (SELECT pro_until FROM account_plans WHERE user_id = auth.uid()),
+    -- true even after they disconnect the key, so they can add it back
+    'may_use_own_key', COALESCE((SELECT own_key FROM account_plans WHERE user_id = auth.uid()), false)
+  )
+  FROM (SELECT plan_for(auth.uid()) AS plan) p
+  WHERE auth.uid() IS NOT NULL;
+$$;
+
+REVOKE ALL ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
+  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean), public.my_receipt_plan()
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.plan_for(uuid), public.receipt_limits(), public.receipts_used(uuid, timestamptz),
+  public.start_receipt_read(uuid, uuid), public.finish_receipt_read(uuid, boolean) TO service_role;
+GRANT EXECUTE ON FUNCTION public.my_receipt_plan() TO authenticated, service_role;

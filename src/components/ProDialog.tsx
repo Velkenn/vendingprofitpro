@@ -1,0 +1,66 @@
+import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { CHECKOUT_READY, PRO, openCheckout } from "@/lib/pro";
+import { useReceiptPlan } from "@/hooks/use-receipt-plan";
+
+interface ProDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export default function ProDialog({ open, onOpenChange }: ProDialogProps) {
+  const { freeUsedUp } = useReceiptPlan();
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState("");
+
+  const getPro = async () => {
+    setOpening(true);
+    setError("");
+    try {
+      await openCheckout();
+    } catch {
+      setError("The payment page didn’t open. Try again in a minute.");
+    }
+    setOpening(false);
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader className="text-left">
+          <DialogTitle className="text-xl leading-snug">
+            {freeUsedUp ? `You’ve used your ${PRO.freeReceipts} free receipts` : "Get Pro"}
+          </DialogTitle>
+          <DialogDescription>
+            Pro reads up to {PRO.receiptsPerMonth} receipts a month, from photos or PDFs, and keeps what each item costs
+            you up to date.
+          </DialogDescription>
+        </DialogHeader>
+
+        <p className="text-3xl font-bold tracking-tight">
+          ${PRO.price}
+          <span className="text-base font-normal text-muted-foreground"> a month</span>
+        </p>
+
+        {CHECKOUT_READY ? (
+          <>
+            <Button className="h-12 w-full text-base" onClick={getPro} disabled={opening}>
+              {opening && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Get Pro
+            </Button>
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <p className="text-sm text-muted-foreground">Cancel any time in Settings.</p>
+          </>
+        ) : (
+          <p className="rounded-lg bg-muted p-3 text-sm">Pro isn’t open yet. It will show up here when it is.</p>
+        )}
+
+        <p className="text-sm text-muted-foreground">
+          Without Pro, everything in your account stays put, and you can still log sales and import a CSV.
+        </p>
+      </DialogContent>
+    </Dialog>
+  );
+}

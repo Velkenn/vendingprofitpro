@@ -7,9 +7,7 @@ const corsHeaders = {
 };
 
 const PROVIDER_MODELS: Record<string, string[]> = {
-  anthropic: ["claude-opus-4", "claude-sonnet-4"],
-  openai: ["gpt-4o", "gpt-4-turbo"],
-  google: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  google: ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
 };
 
 async function testProviderKey(provider: string, apiKey: string, model: string): Promise<{ ok: boolean; error?: string }> {
@@ -98,6 +96,14 @@ serve(async (req) => {
       if (!PROVIDER_MODELS[provider]?.includes(model)) {
         return new Response(JSON.stringify({ error: "Invalid model for provider" }), {
           status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Only accounts that had their own key before Pro existed can save one.
+      const { data: account } = await supabase.from("account_plans").select("own_key").eq("user_id", user.id).maybeSingle();
+      if (!account?.own_key) {
+        return new Response(JSON.stringify({ error: "You don’t need a key any more. VendingTrackr reads your receipts for you." }), {
+          status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
 

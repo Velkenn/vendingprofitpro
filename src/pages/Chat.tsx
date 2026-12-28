@@ -8,6 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Bot, ChevronDown, ChevronUp, Send, Bookmark, Trash2, Sparkles, Copy, Check, Loader2 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
+import ProDialog from "@/components/ProDialog";
+import { useReceiptPlan } from "@/hooks/use-receipt-plan";
+import { readReceipt } from "@/lib/read-receipt";
 
 interface Message {
   role: "user" | "assistant";
@@ -40,6 +43,8 @@ export default function Chat() {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const { freeUsedUp, refresh: refreshPlan } = useReceiptPlan();
+  const [proOpen, setProOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -184,6 +189,10 @@ export default function Chat() {
 
   const handleFileUpload = useCallback(async (file: File) => {
     if (!user || !session || isLoading || isUploading) return;
+    if (freeUsedUp) {
+      setProOpen(true);
+      return;
+    }
 
     setIsUploading(true);
     const uploadMsg: Message = { role: "user", content: `📎 Uploading receipt: ${file.name}...`, isUploading: true };
@@ -216,19 +225,16 @@ export default function Chat() {
       if (receiptError || !receipt) throw new Error("Failed to create receipt record");
 
       // 3. Call parse-receipt
-      const parseUrl = `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/parse-receipt`;
-      const parseResp = await fetch(parseUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({ receipt_id: receipt.id, file_path: filePath, model_override: "google/gemini-2.5-flash" }),
-      });
-
-      if (!parseResp.ok) {
-        const parseErr = await parseResp.json().catch(() => ({ error: `Parsing failed (Error ${parseResp.status})` }));
-        throw new Error(parseErr.error || `Parsing failed (Error ${parseResp.status})`);
+      const failure = await readReceipt(receipt.id, filePath);
+      refreshPlan();
+      if (failure) {
+        if (failure.code === "free_used") setProOpen(true);
+        setMessages(prev => [
+          ...prev.filter(m => !m.isUploading),
+          { role: "user", content: `📎 Uploaded: ${file.name}` },
+          { role: "assistant", content: failure.message },
+        ]);
+        return;
       }
 
       // Update upload message
@@ -259,7 +265,7 @@ export default function Chat() {
         setMessages(prev => [
           ...prev.filter(m => !m.isUploading),
           { role: "user", content: `📎 Uploaded: ${file.name}` },
-          { role: "assistant", content: "I couldn't read that receipt. Try a clearer photo or PDF, and make sure it's a Sam's Club or Walmart receipt." },
+          { role: "assistant", content: "I couldn't read that receipt. Try a flatter, brighter photo with the whole receipt in it." },
         ]);
         return;
       }
@@ -354,7 +360,7 @@ export default function Chat() {
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
-  }, [user, session, isLoading, isUploading, messages, streamChatResponse, toast]);
+  }, [user, session, isLoading, isUploading, messages, streamChatResponse, toast, freeUsedUp, refreshPlan]);
 
   const saveMemory = async (text: string) => {
     if (!user) return;
@@ -537,9 +543,11 @@ export default function Chat() {
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
+          e.target.value = "";
           if (f) handleFileUpload(f);
         }}
       />
+      <ProDialog open={proOpen} onOpenChange={setProOpen} />
 
       {/* Input — always visible */}
       <form onSubmit={handleSubmit} className="px-4 pb-4 pt-2 border-t bg-background">

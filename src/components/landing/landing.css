@@ -295,8 +295,21 @@
 .vt-bin-wrap figcaption { margin-top: 12px; color: #e6f5ec; }
 .vt-kick { background: #083a22; font-size: 16px; line-height: 24px; color: #cbe5d6; }
 .vt-kick .vt-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 28px; padding-block: 14px; }
-.vt-kick a { min-height: 44px; display: inline-flex; align-items: center; margin-left: auto; color: #fff; text-underline-offset: 5px; }
+.vt-kick a { min-height: 44px; display: inline-flex; align-items: center; color: #fff; text-underline-offset: 5px; }
+.vt-kick a:first-of-type { margin-left: auto; }
 .vt-kick a:hover { text-decoration: underline; }
+
+/* ---------- Privacy, terms and refunds ---------- */
+
+.vt-legal { padding-block: 40px 64px; }
+.vt-legal h1 { font-size: 38px; line-height: 40px; }
+.vt-legal h2 { font-size: 24px; line-height: 28px; margin-top: 36px; }
+.vt-legal p, .vt-legal li { max-width: 66ch; text-wrap: pretty; }
+.vt-legal p, .vt-legal ul { margin-top: 12px; }
+.vt-legal ul { padding-left: 22px; list-style: disc; }
+.vt-legal li + li { margin-top: 6px; }
+.vt-legal a { color: var(--keep); text-decoration: underline; text-underline-offset: 3px; }
+.vt-legal .vt-date { color: var(--mute); font-size: 16px; line-height: 24px; }
 
 @media (max-width: 379px) {
   .vt-compare thead th { font-size: 15px; }

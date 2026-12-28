@@ -7,7 +7,14 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
+// The AI built into Lovable, paid for with the workspace's AI credits. Accounts with their own key don't use these.
+const READ_MODEL = "google/gemini-3.8-flash";
+const NAME_MODEL = "google/gemini-3.1-flash-lite";
+const MAX_FILE_BYTES = 12 * 1024 * 1024;
+
 const MODEL_PRICING: Record<string, { input: number; output: number }> = {
+  "google/gemini-3.8-flash": { input: 1.50, output: 7.50 },
+  "google/gemini-3.1-flash-lite": { input: 0.25, output: 1.50 },
   "google/gemini-2.5-flash-lite": { input: 0.075, output: 0.30 },
   "google/gemini-2.5-flash": { input: 0.15, output: 0.60 },
   "google/gemini-3-flash-preview": { input: 0.15, output: 0.60 },
@@ -15,10 +22,13 @@ const MODEL_PRICING: Record<string, { input: number; output: number }> = {
 };
 const DEFAULT_PRICING = { input: 0.50, output: 1.50 };
 
-async function logUsage(supabase: any, userId: string, featureType: string, model: string, inputChars: number, outputChars: number) {
+interface TokenUsage { input: number; output: number }
+
+async function logUsage(supabase: any, userId: string, featureType: string, model: string, inputChars: number, outputChars: number, usage?: TokenUsage) {
   try {
-    const inputTokens = Math.ceil(inputChars / 4);
-    const outputTokens = Math.ceil(outputChars / 4);
+    // The built-in AI reports what it really used. Own-key calls are still estimated from length.
+    const inputTokens = usage?.input ?? Math.ceil(inputChars / 4);
+    const outputTokens = usage?.output ?? Math.ceil(outputChars / 4);
     const pricing = MODEL_PRICING[model] || DEFAULT_PRICING;
     const cost = (inputTokens * pricing.input + outputTokens * pricing.output) / 1_000_000;
     await supabase.from("api_usage_logs").insert({
@@ -73,8 +83,32 @@ async function retryTransientAIRequest<T>(
   throw lastError instanceof Error ? lastError : new Error(`${label} failed`);
 }
 
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+// Why a receipt wasn't read, in words for the person holding it.
+const LIMIT_MESSAGES: Record<string, { status: number; error: string }> = {
+  free_used: { status: 402, error: "You’ve used your 3 free receipts. Get Pro to keep reading them." },
+  too_fast: { status: 429, error: "That’s a lot of receipts at once. Wait a minute, then upload this one again." },
+  day_limit: { status: 429, error: "You’ve reached today’s limit for receipts. Try this one again tomorrow." },
+  month_limit: { status: 429, error: "You’ve read 150 receipts this month, which is the Pro limit. It resets on the 1st." },
+  busy: { status: 429, error: "Free receipt reading is full for today. Try again tomorrow. This one didn’t count." },
+};
+
 function buildAIErrorResponse(provider: string, message: string, fallbackMessage: string): Response {
   const code = getAIErrorCode(message);
+
+  if (provider === "lovable") {
+    if (code === 402) console.error("OUT OF AI CREDITS: receipts can't be read until the Lovable workspace has credits.");
+    if (code === 402 || code === 429 || code === 500 || code === 503) {
+      return json({ error: "Receipt reading is down right now. Try again in a few minutes. This one didn’t count.", code: "ai_down" }, 503);
+    }
+    return json({ error: "I couldn’t read that receipt. Try a flatter, brighter photo with the whole receipt in it. This one didn’t count.", code: "unreadable" }, 422);
+  }
 
   if (code === 429) {
     return new Response(JSON.stringify({ error: `Rate limited by ${provider}. Please try again later.` }), {
@@ -703,6 +737,42 @@ async function parseWithUserProvider(
   throw new Error(`Unknown provider: ${provider}`);
 }
 
+// ─── BUILT-IN AI (LOVABLE) ───────────────────────────────────────
+async function callBuiltInAI(
+  apiKey: string,
+  model: string,
+  system: string,
+  content: unknown,
+  tool: { function: { name: string } },
+  maxTokens: number,
+): Promise<{ result: any; usage?: TokenUsage }> {
+  const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content },
+      ],
+      tools: [tool],
+      tool_choice: { type: "function", function: { name: tool.function.name } },
+    }),
+  });
+  if (!res.ok) throw new Error(`AI_ERROR:${res.status}:${await res.text()}`);
+  const data = await res.json();
+  const toolCall = data.choices?.[0]?.message?.tool_calls?.[0];
+  if (!toolCall) throw new Error("AI did not return structured data");
+  const u = data.usage;
+  return {
+    result: parseToolCallResult(toolCall),
+    usage: u ? { input: u.prompt_tokens ?? 0, output: (u.total_tokens ?? 0) - (u.prompt_tokens ?? 0) } : undefined,
+  };
+}
+
+const IMAGE_PROMPT = "Parse ALL items from this receipt image. Extract every single line item with quantities, prices, store name, date, and totals.";
+
 // ─── IMAGE DETECTION ──────────────────────────────────────────────
 function isImageFile(bytes: Uint8Array, filePath: string): boolean {
   // Check magic bytes: JPEG (FF D8), PNG (89 50 4E 47)
@@ -882,7 +952,8 @@ async function normalizeNamesWithAI(
   provider: string,
   apiKey: string,
   model: string,
-  existingSkuNames: string[]
+  existingSkuNames: string[],
+  onUsage?: (usage?: TokenUsage) => void
 ): Promise<Map<string, string>> {
   const result = new Map<string, string>();
   if (rawNames.length === 0) return result;
@@ -891,7 +962,11 @@ async function normalizeNamesWithAI(
   const prompt = `Normalize these raw receipt product names:\n${rawNames.map((n, i) => `${i + 1}. "${n}"`).join("\n")}`;
 
   try {
-    if (provider === "anthropic") {
+    if (provider === "lovable") {
+      const { result: named, usage } = await callBuiltInAI(apiKey, model, systemPrompt, prompt, NORMALIZE_TOOL, 4096);
+      onUsage?.(usage);
+      for (const n of named?.names || []) result.set(n.raw_name.toLowerCase(), n.normalized_name);
+    } else if (provider === "anthropic") {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
@@ -1015,10 +1090,30 @@ async function getUserAIConfig(supabase: any, userId: string, encryptionKey: str
   return { provider: data.provider, apiKey: decrypted, model: data.model };
 }
 
+// The model can hand back a missing date, "2.5" of something or a price as text. Any of those would stop the save.
+const isDate = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !isNaN(Date.parse(v));
+const num = (v: unknown): number | null => {
+  const n = typeof v === "string" ? parseFloat(v.replace(/[^0-9.-]/g, "")) : v;
+  return typeof n === "number" && isFinite(n) ? n : null;
+};
+const count = (v: unknown): number | null => {
+  const n = num(v);
+  return n !== null && n >= 0.5 ? Math.round(n) : null;
+};
+
 // ─── MAIN HANDLER ─────────────────────────────────────────────────
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders });
 
+  // Set once the database has agreed to this read. It only counts if the read worked.
+  let settle: (ok: boolean) => Promise<void> = async () => {};
+  const res = await readReceipt(req, (fn) => { settle = fn; });
+  await settle(res.ok);
+  return res;
+});
+
+async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Promise<void>) => void): Promise<Response> {
+  let failReceipt: () => Promise<void> = async () => {};
   try {
     const { receipt_id, file_path, model_override } = await req.json();
 
@@ -1062,11 +1157,34 @@ serve(async (req) => {
     }
 
     // Files must live under the caller's own storage folder
-    if (!file_path.startsWith(`${user.id}/`)) {
+    if (!file_path.startsWith(`${user.id}/`) || file_path.split("/").includes("..")) {
       return new Response(JSON.stringify({ error: "Forbidden" }), {
         status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+
+    // ─── PLAN AND LIMITS: 3 free receipts, then Pro ───
+    const { data: turn, error: turnError } = await supabase.rpc("start_receipt_read", { p_user: user.id, p_receipt: receipt_id });
+    if (turnError || !turn) {
+      console.error("Could not check receipt limits:", turnError);
+      await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
+      return json({ error: "Receipt reading is down right now. Try again in a few minutes.", code: "ai_down" }, 503);
+    }
+    if (!turn.ok) {
+      // Take the unread upload back out, so it doesn't sit in the list as a failed receipt.
+      const { data: removed } = await supabase.from("receipts").delete()
+        .eq("id", receipt_id).eq("user_id", user.id).eq("parse_status", "PENDING").select("id");
+      if (removed?.length) await supabase.storage.from("receipts").remove([file_path]);
+      const why = LIMIT_MESSAGES[turn.code] ?? LIMIT_MESSAGES.busy;
+      return json({ error: why.error, code: turn.code, plan: turn.plan }, why.status);
+    }
+    onStarted(async (ok) => {
+      const { error } = await supabase.rpc("finish_receipt_read", { p_read: turn.read_id, p_ok: ok });
+      if (error) console.error("Could not record the receipt read:", error);
+    });
+    failReceipt = async () => {
+      await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
+    };
 
     // Download the PDF
     const { data: fileData, error: downloadError } = await supabase.storage
@@ -1083,6 +1201,10 @@ serve(async (req) => {
 
     const arrayBuffer = await fileData.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length > MAX_FILE_BYTES) {
+      await failReceipt();
+      return json({ error: "That file is over 12 MB. Take a new photo or send a smaller one. This one didn’t count.", code: "too_big" }, 413);
+    }
 
     // Detect if file is an image or PDF
     const imageFile = isImageFile(bytes, file_path);
@@ -1101,8 +1223,13 @@ serve(async (req) => {
       });
     }
 
-    const aiConfig = await getUserAIConfig(supabase, receiptForAI.user_id, encryptionKey);
-    if (aiConfig && model_override) {
+    // Accounts that had their own key before Pro existed keep using it. Everyone else gets the built-in AI.
+    const builtInKey = Deno.env.get("LOVABLE_API_KEY");
+    const aiConfig = turn.plan === "own_key"
+      ? await getUserAIConfig(supabase, receiptForAI.user_id, encryptionKey)
+      : builtInKey ? { provider: "lovable", apiKey: builtInKey, model: READ_MODEL } : null;
+    let readUsage: TokenUsage | undefined;
+    if (aiConfig && turn.plan === "own_key" && model_override) {
       // Strip provider prefix (e.g. "google/gemini-2.5-flash" -> "gemini-2.5-flash")
       const slashIdx = model_override.indexOf("/");
       aiConfig.model = slashIdx !== -1 ? model_override.slice(slashIdx + 1) : model_override;
@@ -1113,19 +1240,29 @@ serve(async (req) => {
       // IMAGE PATH: requires AI provider with vision capabilities
       if (!aiConfig) {
         await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
-        return new Response(JSON.stringify({ error: "Image receipts require an AI provider. Please configure one in Settings → AI Settings." }), {
-          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-        });
+        console.error("No AI available: LOVABLE_API_KEY is missing.");
+        return json({ error: "Receipt reading is down right now. Try again in a few minutes. This one didn’t count.", code: "ai_down" }, 503);
       }
       console.log(`Parsing image with AI vision (${aiConfig.provider}/${aiConfig.model})...`);
       try {
         parsed = await retryTransientAIRequest(
           "Image receipt parse",
-          () => parseImageWithUserProvider(bytes, file_path, aiConfig.provider, aiConfig.apiKey, aiConfig.model),
+          async () => {
+            if (aiConfig.provider !== "lovable") {
+              return parseImageWithUserProvider(bytes, file_path, aiConfig.provider, aiConfig.apiKey, aiConfig.model);
+            }
+            const url = `data:${getImageMimeType(bytes, file_path)};base64,${bytesToBase64(bytes)}`;
+            const { result, usage } = await callBuiltInAI(aiConfig.apiKey, aiConfig.model, SYSTEM_PROMPT, [
+              { type: "image_url", image_url: { url } },
+              { type: "text", text: IMAGE_PROMPT },
+            ], EXTRACT_TOOL, 16384);
+            readUsage = usage;
+            return result;
+          },
         );
         console.log(`AI vision succeeded: ${parsed.items?.length || 0} items`);
         const outputEstimate = JSON.stringify(parsed).length;
-        await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, bytes.length, outputEstimate);
+        await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, bytes.length, outputEstimate, readUsage);
       } catch (aiErr: any) {
         const msg = aiErr instanceof Error ? aiErr.message : String(aiErr);
         console.error("AI vision error:", msg);
@@ -1153,16 +1290,24 @@ serve(async (req) => {
         try {
           parsed = await retryTransientAIRequest(
             "PDF receipt parse",
-            () => parseWithUserProvider(rawText, aiConfig.provider, aiConfig.apiKey, aiConfig.model),
+            async () => {
+              if (aiConfig.provider !== "lovable") {
+                return parseWithUserProvider(rawText, aiConfig.provider, aiConfig.apiKey, aiConfig.model);
+              }
+              const { result, usage } = await callBuiltInAI(
+                aiConfig.apiKey, aiConfig.model, SYSTEM_PROMPT, buildUserPrompt(rawText.slice(0, 60000)), EXTRACT_TOOL, 16384);
+              readUsage = usage;
+              return result;
+            },
           );
           console.log(`AI succeeded: ${parsed.items?.length || 0} items`);
           const outputEstimate = JSON.stringify(parsed).length;
-          await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, rawText.length + SYSTEM_PROMPT.length, outputEstimate);
+          await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, rawText.length + SYSTEM_PROMPT.length, outputEstimate, readUsage);
         } catch (aiErr: any) {
           const msg = aiErr instanceof Error ? aiErr.message : String(aiErr);
           console.error("AI error:", msg);
 
-          if (isRetryableAIError(msg)) {
+          if (isRetryableAIError(msg) || aiConfig.provider === "lovable") {
             console.warn("AI remained unavailable after retries, attempting regex fallback...");
             const fallbackParsed = parseReceiptText(rawText);
             if (fallbackParsed && fallbackParsed.items.length > 0) {
@@ -1185,9 +1330,7 @@ serve(async (req) => {
         } else {
           console.log("Regex parser found 0 items");
           await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
-          return new Response(JSON.stringify({ error: "No AI provider configured and regex parsing failed. Please set up an AI provider in Settings → AI Settings." }), {
-            status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
-          });
+          return json({ error: "Receipt reading is down right now. Try again in a few minutes. This one didn’t count.", code: "ai_down" }, 503);
         }
       }
     }
@@ -1195,8 +1338,20 @@ serve(async (req) => {
     // Reuse receiptForAI as receiptData (same query)
     const receiptData = receiptForAI;
 
-    let extractedItems = parsed.items || [];
-    const headerCount = parsed.item_count || extractedItems.length;
+    const extractedItems = (Array.isArray(parsed.items) ? parsed.items : [])
+      .filter((item: any) => typeof item?.raw_name === "string" && item.raw_name.trim() && num(item.line_total) !== null)
+      .map((item: any) => ({
+        ...item,
+        qty: count(item.qty) ?? 1,
+        pack_size: count(item.pack_size),
+        line_total: num(item.line_total),
+        unit_cost: num(item.unit_cost),
+      }));
+    if (extractedItems.length === 0) {
+      await failReceipt();
+      return json({ error: "I couldn’t find any items on that. Try a flatter, brighter photo with the whole receipt in it. This one didn’t count.", code: "unreadable" }, 422);
+    }
+    const headerCount = count(parsed.item_count) ?? extractedItems.length;
     const totalQty = extractedItems.reduce((sum: number, item: any) => sum + (item.qty || 1), 0);
     console.log(`${extractedItems.length} line items, total qty ${totalQty} (header says ${headerCount})`);
 
@@ -1217,18 +1372,19 @@ serve(async (req) => {
     else if (rtLower.includes("store") || rtLower.includes("in_store")) receiptTypeEnum = "walmart_store";
 
     // Update receipt header
-    await supabase.from("receipts").update({
+    // With no date on the receipt, the upload date it was created with stays.
+    const { error: headerError } = await supabase.from("receipts").update({
       vendor: vendorEnum,
       receipt_type: receiptTypeEnum,
-      receipt_date: parsed.receipt_date,
+      ...(isDate(parsed.receipt_date) ? { receipt_date: parsed.receipt_date } : {}),
       receipt_identifier: parsed.receipt_identifier || null,
       store_location: parsed.store_location || parsed.vendor || null,
       item_count: headerCount,
-      subtotal: parsed.subtotal || null,
-      tax: parsed.tax || null,
-      total: parsed.total || null,
-      parse_status: parseStatus,
+      subtotal: num(parsed.subtotal),
+      tax: num(parsed.tax),
+      total: num(parsed.total),
     }).eq("id", receipt_id);
+    if (headerError) throw new Error(`Saving the receipt failed: ${headerError.message}`);
 
     // Match items against SKU aliases and previously reviewed items
     const { data: aliases } = await supabase
@@ -1282,19 +1438,22 @@ serve(async (req) => {
         .filter(Boolean);
 
       let normalizedMap = new Map<string, string>();
+      let nameUsage: TokenUsage | undefined;
+      const nameModel = aiConfig?.provider === "lovable" ? NAME_MODEL : aiConfig?.model ?? "";
       if (aiConfig && rawNamesToNormalize.length > 0) {
         console.log(`Phase 3: Normalizing ${rawNamesToNormalize.length} item names with AI (${existingSkuNames.length} existing SKUs as reference)...`);
         normalizedMap = await normalizeNamesWithAI(
           rawNamesToNormalize,
           aiConfig.provider,
           aiConfig.apiKey,
-          aiConfig.model,
-          existingSkuNames
+          nameModel,
+          existingSkuNames,
+          (usage) => { nameUsage = usage; }
         );
         console.log(`Normalized ${normalizedMap.size} names`);
         const normInputChars = rawNamesToNormalize.join("").length + 500;
         const normOutputChars = Array.from(normalizedMap.values()).join("").length;
-        await logUsage(supabase, receiptForAI.user_id, "receipt_normalize", aiConfig.model, normInputChars, normOutputChars);
+        await logUsage(supabase, receiptForAI.user_id, "receipt_normalize", nameModel, normInputChars, normOutputChars, nameUsage);
       }
 
       // Build items, matching/creating SKUs as needed
@@ -1434,16 +1593,19 @@ serve(async (req) => {
         }
       }
 
-      await supabase.from("receipt_items").insert(itemsToInsert);
+      const { error: itemsError } = await supabase.from("receipt_items").insert(itemsToInsert);
+      if (itemsError) throw new Error(`Saving the items failed: ${itemsError.message}`);
     }
+
+    // Marked finished last, because the app shows the receipt as soon as this changes.
+    await supabase.from("receipts").update({ parse_status: parseStatus }).eq("id", receipt_id);
 
     return new Response(JSON.stringify({ success: true, parse_status: parseStatus }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   } catch (e) {
     console.error("parse-receipt error:", e);
-    return new Response(JSON.stringify({ error: e instanceof Error ? e.message : "Unknown error" }), {
-      status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
+    await failReceipt();
+    return json({ error: "Something went wrong saving that receipt. Try it again. This one didn’t count.", code: "error" }, 500);
   }
-});
+}

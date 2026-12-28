@@ -38,27 +38,9 @@ interface ProviderConfig {
 
 const PROVIDERS: ProviderConfig[] = [
   {
-    id: "anthropic",
-    name: "Claude",
-    models: ["claude-opus-4", "claude-sonnet-4"],
-    color: "text-orange-700",
-    bgColor: "bg-orange-50",
-    borderColor: "border-orange-200",
-    icon: "🟠",
-  },
-  {
-    id: "openai",
-    name: "ChatGPT",
-    models: ["gpt-4o", "gpt-4-turbo"],
-    color: "text-emerald-700",
-    bgColor: "bg-emerald-50",
-    borderColor: "border-emerald-200",
-    icon: "🟢",
-  },
-  {
     id: "google",
     name: "Gemini",
-    models: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+    models: ["gemini-3.8-flash", "gemini-3.5-flash-lite"],
     color: "text-blue-700",
     bgColor: "bg-blue-50",
     borderColor: "border-blue-200",
@@ -200,10 +182,10 @@ export default function AISettingsDialog({ open, onOpenChange }: AISettingsDialo
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Zap className="h-5 w-5 text-primary" />
-            AI Settings
+            Your AI key
           </DialogTitle>
           <DialogDescription>
-            Connect your own AI provider for receipt parsing. Your API keys are encrypted and never exposed.
+            Receipts are read with your own Gemini key. It’s stored encrypted.
           </DialogDescription>
         </DialogHeader>
 
@@ -256,7 +238,8 @@ export default function AISettingsDialog({ open, onOpenChange }: AISettingsDialo
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {provider.models.map((m) => (
+                      {/* A model saved earlier stays in the list, so the box never shows up blank */}
+                      {[...new Set([...provider.models, models[provider.id] || provider.models[0]])].map((m) => (
                         <SelectItem key={m} value={m}>
                           {m}
                         </SelectItem>
