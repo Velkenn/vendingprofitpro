@@ -12,10 +12,10 @@ export const PRO = {
 };
 
 /**
- * Real payments on the published site. Leave false until Paddle has approved the account;
- * turning it to true is the only change needed to open them.
+ * Real payments on the published site. Open since Paddle approved the account on December 28, 2026.
+ * Set to false to stop new purchases; the Pro screen and pricing page then say Pro isn’t open.
  */
-export const LIVE_PAYMENTS_OPEN = false;
+export const LIVE_PAYMENTS_OPEN = true;
 
 const PRO_PRICE_ID = "vendingtrackr_pro_monthly";
 /** The preview is built with a test token (test_...), the published site with a live one (live_...). */

@@ -31,8 +31,8 @@ describe("checkout on the published site", () => {
     expect(checkoutReady("live_abc", true)).toBe(true);
     expect(checkoutReady(undefined, true)).toBe(false);
   });
-  it("live payments are not open yet", () => {
-    expect(LIVE_PAYMENTS_OPEN).toBe(false);
+  it("live payments are open", () => {
+    expect(LIVE_PAYMENTS_OPEN).toBe(true);
   });
 });
 
