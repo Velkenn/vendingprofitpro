@@ -8,6 +8,13 @@
       "when": 1798494878973,
       "tag": "0000_receipt_reads_and_plans",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798500032291,
+      "tag": "0001_one_active_subscription",
+      "breakpoints": true
     }
   ]
 }
