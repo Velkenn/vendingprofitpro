@@ -1368,8 +1368,16 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
     const rtLower = (parsed.receipt_type || "").toLowerCase();
     let receiptTypeEnum: string | null = null;
     if (rtLower.includes("scan") && rtLower.includes("go")) receiptTypeEnum = "sams_scan_and_go";
-    else if (rtLower.includes("delivery")) receiptTypeEnum = "walmart_delivery";
-    else if (rtLower.includes("store") || rtLower.includes("in_store")) receiptTypeEnum = "walmart_store";
+    else if (vendorEnum === "walmart" && rtLower.includes("delivery")) receiptTypeEnum = "walmart_delivery";
+    else if (vendorEnum === "walmart" && rtLower.includes("store")) receiptTypeEnum = "walmart_store";
+
+    // Stores other than Sam's and Walmart are known only by this text, so it has to start with the name:
+    // "Costco Wholesale, LEWISVILLE #691". The Stats page reads the store as whatever is before the comma.
+    const storeName = typeof parsed.vendor === "string" ? parsed.vendor.replace(/,/g, "").trim() : "";
+    const place = typeof parsed.store_location === "string" ? parsed.store_location.trim() : "";
+    const storeLocation = vendorEnum === "other" && storeName && !place.toLowerCase().startsWith(storeName.toLowerCase())
+      ? [storeName, place].filter(Boolean).join(", ")
+      : place || storeName || null;
 
     // Update receipt header
     // With no date on the receipt, the upload date it was created with stays.
@@ -1378,7 +1386,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       receipt_type: receiptTypeEnum,
       ...(isDate(parsed.receipt_date) ? { receipt_date: parsed.receipt_date } : {}),
       receipt_identifier: parsed.receipt_identifier || null,
-      store_location: parsed.store_location || parsed.vendor || null,
+      store_location: storeLocation,
       item_count: headerCount,
       subtotal: num(parsed.subtotal),
       tax: num(parsed.tax),

@@ -101,7 +101,11 @@ export default function Chat() {
 
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({ error: "Unknown error" }));
-        if (err.code === "month_free") setProOpen("chip");
+        if (err.code === "month_free") {
+          setProOpen("chip");
+          setMessages((prev) => prev.slice(0, -1));
+          return;
+        }
         throw new Error(err.error || `Error ${resp.status}`);
       }
 
