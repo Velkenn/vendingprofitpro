@@ -301,6 +301,7 @@ export default function Legal({ page }: { page: keyof typeof PAGES }) {
       <footer className="vt-kick">
         <div className="vt-wrap">
           <span>© 2026 VendingTrackr</span>
+          <Link to="/pricing">Pricing</Link>
           <Link to="/privacy">Privacy</Link>
           <Link to="/terms">Terms</Link>
           <Link to="/refunds">Refunds</Link>

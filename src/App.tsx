@@ -10,6 +10,7 @@ import AppShell from "@/components/AppShell";
 import Landing from "@/pages/Landing";
 import Auth from "@/pages/Auth";
 import Legal from "@/pages/Legal";
+import Pricing from "@/pages/Pricing";
 import ResetPassword from "@/pages/ResetPassword";
 import Index from "@/pages/Index";
 import Receipts from "@/pages/Receipts";
@@ -41,6 +42,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/" element={<Landing />} />
       <Route path="/auth" element={<Auth />} />
+      <Route path="/pricing" element={<Pricing />} />
       <Route path="/privacy" element={<Legal page="privacy" />} />
       <Route path="/terms" element={<Legal page="terms" />} />
       <Route path="/refunds" element={<Legal page="refunds" />} />

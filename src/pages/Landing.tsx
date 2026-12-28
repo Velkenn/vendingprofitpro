@@ -414,6 +414,7 @@ export default function Landing() {
         <div className="vt-wrap">
           <span>© 2026 VendingTrackr</span>
           <span>Built by a vending operator in North Texas</span>
+          <Link to="/pricing">Pricing</Link>
           <Link to="/privacy">Privacy</Link>
           <Link to="/terms">Terms</Link>
           <Link to="/refunds">Refunds</Link>
