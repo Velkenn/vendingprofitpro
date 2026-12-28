@@ -335,7 +335,7 @@
   .vt-compare thead th { font-size: 21px; line-height: 26px; }
   .vt-compare tbody th { grid-column: auto; padding: 0; font-size: 22px; line-height: 28px; }
   .vt-compare tbody td { font-size: 18px; line-height: 26px; }
-  .vt-compare thead th:nth-child(2), .vt-compare tbody td:nth-child(2) { margin: -18px -20px; padding: 18px 20px; background: var(--wall); }
+  .vt-compare thead th:nth-child(2), .vt-compare tbody td:nth-child(2) { margin: -18px 0 -18px -20px; padding: 18px 0 18px 20px; background: var(--wall); }
   .vt-compare thead th:nth-child(2) { margin-bottom: -10px; padding-bottom: 10px; border-radius: 10px 10px 0 0; }
   .vt-compare tbody tr:last-child td:nth-child(2) { border-radius: 0 0 10px 10px; }
   .vt-screens { grid-template-columns: 1fr 1fr; gap: 56px 48px; }
