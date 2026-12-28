@@ -14,6 +14,49 @@ export type Database = {
   }
   public: {
     Tables: {
+      account_plans: {
+        Row: {
+          billing_customer_id: string | null
+          billing_env: string | null
+          billing_event_at: string | null
+          billing_subscription_id: string | null
+          created_at: string
+          own_key: boolean
+          plan: string
+          pro_until: string | null
+          tester: boolean
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          billing_customer_id?: string | null
+          billing_env?: string | null
+          billing_event_at?: string | null
+          billing_subscription_id?: string | null
+          created_at?: string
+          own_key?: boolean
+          plan?: string
+          pro_until?: string | null
+          tester?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          billing_customer_id?: string | null
+          billing_env?: string | null
+          billing_event_at?: string | null
+          billing_subscription_id?: string | null
+          created_at?: string
+          own_key?: boolean
+          plan?: string
+          pro_until?: string | null
+          tester?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       ai_provider_settings: {
         Row: {
           created_at: string
@@ -44,6 +87,31 @@ export type Database = {
           model?: string
           provider?: string
           updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      ai_uses: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          plan: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          plan: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          plan?: string
           user_id?: string
         }
         Relationships: []
@@ -303,6 +371,34 @@ export type Database = {
           },
         ]
       }
+      receipt_reads: {
+        Row: {
+          created_at: string
+          id: string
+          plan: string
+          receipt_id: string
+          status: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          plan: string
+          receipt_id: string
+          status?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          plan?: string
+          receipt_id?: string
+          status?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       receipts: {
         Row: {
           created_at: string
@@ -509,7 +605,35 @@ export type Database = {
           sku_name: string
         }[]
       }
+      finish_receipt_read: {
+        Args: { p_ok: boolean; p_read: string }
+        Returns: undefined
+      }
       is_admin_user: { Args: Record<PropertyKey, never>; Returns: boolean }
+      my_receipt_plan: { Args: Record<PropertyKey, never>; Returns: Json }
+      plan_for: { Args: { p_user: string }; Returns: string }
+      receipt_limits: { Args: Record<PropertyKey, never>; Returns: Json }
+      receipts_used: {
+        Args: { p_since: string; p_user: string }
+        Returns: number
+      }
+      set_pro_from_billing: {
+        Args: {
+          p_active: boolean
+          p_customer: string
+          p_env: string
+          p_event_at: string
+          p_subscription: string
+          p_until: string
+          p_user: string
+        }
+        Returns: string
+      }
+      start_ai_use: { Args: { p_kind: string; p_user: string }; Returns: Json }
+      start_receipt_read: {
+        Args: { p_receipt: string; p_user: string }
+        Returns: Json
+      }
     }
     Enums: {
       parse_status_type: "PENDING" | "PARSED" | "PARTIAL_PARSE" | "FAILED"

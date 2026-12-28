@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,9 +13,17 @@ interface ProDialogProps {
 }
 
 export default function ProDialog({ open, onOpenChange, forChip }: ProDialogProps) {
-  const { freeUsedUp } = useReceiptPlan();
+  const { freeUsedUp, plan } = useReceiptPlan();
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
+
+  // Once a payment has gone through and the plan turns into Pro, this has nothing left to offer.
+  const lastPlan = useRef(plan?.plan);
+  useEffect(() => {
+    const becamePro = plan?.plan === "pro" && lastPlan.current !== undefined && lastPlan.current !== "pro";
+    lastPlan.current = plan?.plan;
+    if (becamePro && open) onOpenChange(false);
+  }, [plan?.plan, open, onOpenChange]);
 
   const getPro = async () => {
     setOpening(true);
