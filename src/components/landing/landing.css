@@ -308,6 +308,7 @@
 .vt-legal p, .vt-legal ul { margin-top: 12px; }
 .vt-legal ul { padding-left: 22px; list-style: disc; }
 .vt-legal li + li { margin-top: 6px; }
+.vt-legal strong { font-weight: 600; }
 .vt-legal a { color: var(--keep); text-decoration: underline; text-underline-offset: 3px; }
 .vt-legal .vt-date { color: var(--mute); font-size: 16px; line-height: 24px; }
 

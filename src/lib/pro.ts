@@ -165,5 +165,8 @@ export async function openBillingPortal(): Promise<void> {
   }
 }
 
+/** The person or company behind VendingTrackr. Has to match the name on the Paddle account exactly. */
+export const LEGAL_NAME = "LEGAL_NAME_TO_SET";
+
 /** Where people write for help, refunds and data requests. Shown on the privacy, terms and refund pages. */
 export const SUPPORT_EMAIL = "sdodd987@gmail.com";

@@ -65,7 +65,11 @@ export default function ProDialog({ open, onOpenChange, forChip }: ProDialogProp
               Get Pro
             </Button>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <p className="text-sm text-muted-foreground">Cancel any time in Settings.</p>
+            <p className="text-sm text-muted-foreground">
+              Renews monthly. Cancel any time in Settings. Paddle handles the payment. By getting Pro you agree to
+              the <a href="/terms" target="_blank" className="underline underline-offset-2">terms</a> and{" "}
+              <a href="/refunds" target="_blank" className="underline underline-offset-2">refund policy</a>.
+            </p>
           </>
         ) : (
           <p className="rounded-lg bg-muted p-3 text-sm">Pro isn’t open yet. It will show up here when it is.</p>

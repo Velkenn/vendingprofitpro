@@ -46,8 +46,10 @@ export default function ReceiptDetail() {
     setDeleting(true);
     try {
       if (receipt?.pdf_url) {
-        const path = receipt.pdf_url.split("/receipts/")[1];
-        if (path) await supabase.storage.from("receipts").remove([path]);
+        // Uploads save the plain storage path. Very old rows may hold a full web address instead.
+        const path = receipt.pdf_url.split("/receipts/")[1] ?? receipt.pdf_url;
+        const { error: fileError } = await supabase.storage.from("receipts").remove([path]);
+        if (fileError) throw fileError;
       }
       const { error } = await supabase.from("receipts").delete().eq("id", id);
       if (error) throw error;
