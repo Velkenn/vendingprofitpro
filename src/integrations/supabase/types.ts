@@ -172,6 +172,25 @@ export type Database = {
         }
         Relationships: []
       }
+      link_visits: {
+        Row: {
+          id: string
+          slug: string
+          visited_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          id?: string
+          slug: string
+          visited_at?: string
+        }
+        Update: {
+          id?: string
+          slug?: string
+          visited_at?: string
+        }
+        Relationships: []
+      }
       machine_sales: {
         Row: {
           cash_amount: number
@@ -617,6 +636,7 @@ export type Database = {
         Args: { p_since: string; p_user: string }
         Returns: number
       }
+      record_link_visit: { Args: { p_slug: string }; Returns: undefined }
       set_pro_from_billing: {
         Args: {
           p_active: boolean

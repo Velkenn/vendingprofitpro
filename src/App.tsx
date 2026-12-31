@@ -29,6 +29,7 @@ import Machines from "@/pages/Machines";
 import MachineDetail from "@/pages/MachineDetail";
 import Chat from "@/pages/Chat";
 import NotFound from "@/pages/NotFound";
+import KitRedirect from "@/pages/KitRedirect";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { session, loading } = useAuth();
@@ -43,6 +44,7 @@ function AppRoutes() {
       <Route path="/" element={<Landing />} />
       <Route path="/auth" element={<Auth />} />
       <Route path="/pricing" element={<Pricing />} />
+      <Route path="/kit" element={<KitRedirect />} />
       <Route path="/privacy" element={<Legal page="privacy" />} />
       <Route path="/terms" element={<Legal page="terms" />} />
       <Route path="/refunds" element={<Legal page="refunds" />} />
