@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 
 vi.mock("@/integrations/supabase/client", () => ({ supabase: {} }));
 
-import { checkoutReady, LIVE_PAYMENTS_OPEN } from "@/lib/pro";
+import { checkoutReady, LIVE_PAYMENTS_OPEN, PRO } from "@/lib/pro";
 import { planChangeFor } from "../../supabase/functions/payments-webhook/plan-change";
 
 const USER = "11111111-2222-3333-4444-555555555555";
@@ -66,5 +66,12 @@ describe("what a subscription event does to the plan", () => {
     expect(active(event("subscription.created", "active", { items: other }))).toMatch(/Pro price/);
     expect(active(event("transaction.completed", "active"))).toMatch(/event/);
     expect(active(event("subscription.created", "active", { customData: null }))).toMatch(/user/);
+  });
+});
+
+describe("what the pages say the plans are", () => {
+  it("is 10 free receipts, then $29 a month", () => {
+    expect(PRO.freeReceipts).toBe(10);
+    expect(PRO.price).toBe(29);
   });
 });

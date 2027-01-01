@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { PRO } from "@/lib/pro";
 import { Link, useNavigate } from "react-router-dom";
@@ -41,7 +41,7 @@ const COMPARE: [string, string, string, string][] = [
 const QUESTIONS: [string, string][] = [
   [
     "Does it connect to my card reader?",
-    "No. You type in the cash and card totals when you collect. That means it works the same with Nayax, Cantaloupe or a machine that only takes cash.",
+    "No. VendingTrackr doesn’t track sales on its own. You type in each machine’s cash and card totals when you collect. That means it works the same with Nayax, Cantaloupe or a machine that only takes cash.",
   ],
   [
     "Which stores can it read?",
@@ -49,7 +49,7 @@ const QUESTIONS: [string, string][] = [
   ],
   [
     "What does it cost?",
-    `Your first ${PRO.freeReceipts} receipts are free, and you don’t need a card to start. After that, Pro is $${PRO.price} a month and reads up to ${PRO.receiptsPerMonth} receipts a month. You can ask Chip ${PRO.freeChipPerMonth} questions a month for free, or ${PRO.chipPerMonth} with Pro. Logging sales and importing a CSV don’t count.`,
+    `${PRO.freeReceipts} receipts free. No credit card required. That’s ${PRO.freeReceipts} in total for your account, not ${PRO.freeReceipts} a month. It’s $${PRO.price}/month after your ${PRO.freeReceipts} free receipts, and only if you choose Pro, which reads up to ${PRO.receiptsPerMonth} receipts a month. You can ask Chip ${PRO.freeChipPerMonth} questions a month for free, or ${PRO.chipPerMonth} with Pro. Logging sales and importing a CSV don’t count.`,
   ],
   ["Can I cancel?", "Yes, any time, in Settings. Pro keeps working until the end of the month you paid for, and your data stays in your account."],
   [
@@ -116,6 +116,23 @@ export default function Landing() {
     if (!loading && session) navigate("/app", { replace: true });
   }, [session, loading, navigate]);
 
+  // On a phone, a bar with the sign-up button stays at the bottom while neither of the page's own buttons is on screen.
+  const topAct = useRef<HTMLDivElement>(null);
+  const bottomAct = useRef<HTMLElement>(null);
+  const [dock, setDock] = useState(false);
+  const showingPage = !(session || (loading && checkFirst));
+  useEffect(() => {
+    const watched = [topAct.current, bottomAct.current];
+    if (!showingPage || !watched[0] || !watched[1] || typeof IntersectionObserver === "undefined") return;
+    const onScreen = new Map<Element, boolean>();
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((e) => onScreen.set(e.target, e.isIntersecting));
+      setDock(onScreen.size === 2 && ![...onScreen.values()].some(Boolean));
+    });
+    watched.forEach((el) => io.observe(el!));
+    return () => io.disconnect();
+  }, [showingPage]);
+
   if (session || (loading && checkFirst)) {
     return <div className="flex min-h-screen items-center justify-center text-muted-foreground">Loading...</div>;
   }
@@ -138,18 +155,22 @@ export default function Landing() {
               <a href="#questions" className="vt-nav-more">
                 Questions
               </a>
+              <Link to="/pricing">Pricing</Link>
               <Link to={SIGN_IN}>Sign in</Link>
             </nav>
             <div className="vt-top">
               <h1>Know what you keep on every item in your vending machine</h1>
               <div>
                 <p className="vt-lead">
-                  Upload your store receipts. VendingTrackr works out what each snack and drink cost you, then shows what’s left
-                  when it sells.
+                  Upload your store receipts. VendingTrackr works out what each snack and drink cost you, and what you keep on
+                  each one at your price. No hardware, works with any machine.
                 </p>
-                <div className="vt-act">
+                <div className="vt-act" ref={topAct}>
                   <Start />
-                  <p>No credit card, no hardware, works with any machine</p>
+                  <p>
+                    <strong>{PRO.freeReceipts} receipts free.</strong> No credit card required.
+                    <span className="vt-after">{`$${PRO.price}/month after your ${PRO.freeReceipts} free receipts.`}</span>
+                  </p>
                 </div>
               </div>
             </div>
@@ -209,9 +230,16 @@ export default function Landing() {
                 Pack sizes are what it gets wrong most, so check them the first time you buy something. Fix one and it uses your
                 number from then on.
               </p>
-              <p className="vt-note">
-                {`The first ${PRO.freeReceipts} are free. After that, Pro is $${PRO.price} a month.`}
+              <p>
+                Sales aren’t tracked for you. When you collect, you type in each machine’s cash and card totals, and the app
+                sets them against what the stock cost.
               </p>
+              <p className="vt-note">
+                {`${PRO.freeReceipts} receipts free. No credit card required. $${PRO.price}/month after your ${PRO.freeReceipts} free receipts.`}
+              </p>
+              <Link to={SIGN_UP} className="vt-start vt-start-dark">
+                Start free
+              </Link>
             </div>
             <figure className="vt-paper-wrap">
               <div className="vt-paper">
@@ -264,7 +292,7 @@ export default function Landing() {
               <figure>
                 <figcaption>
                   <h3>Whether the month made money</h3>
-                  <p>Log the cash and card totals from each machine and the app takes off what you spent on stock.</p>
+                  <p>You type in the cash and card totals from each machine, and the app takes off what you spent on stock.</p>
                 </figcaption>
                 <img
                   src="/landing/month.webp"
@@ -385,7 +413,7 @@ export default function Landing() {
           </div>
         </section>
         {/* The bottom of the machine: whatever the visitor vended is waiting here */}
-        <section className="vt-base">
+        <section className="vt-base" ref={bottomAct}>
           <div className="vt-wrap vt-base-grid">
             <div>
               <h2>Start with your last store receipt</h2>
@@ -394,7 +422,10 @@ export default function Landing() {
               </p>
               <div className="vt-act">
                 <Start />
-                <p>{`First ${PRO.freeReceipts} receipts free`}</p>
+                <p>
+                  <strong>{PRO.freeReceipts} receipts free.</strong> No credit card required.
+                  <span className="vt-after">{`$${PRO.price}/month after your ${PRO.freeReceipts} free receipts.`}</span>
+                </p>
               </div>
             </div>
             <figure className="vt-bin-wrap">
@@ -409,6 +440,15 @@ export default function Landing() {
           </div>
         </section>
       </main>
+
+      <div className={`vt-dock${dock ? " is-on" : ""}`} aria-hidden={!dock}>
+        <p>
+          <strong>{PRO.freeReceipts} receipts free.</strong> No credit card required.
+        </p>
+        <Link to={SIGN_UP} className="vt-start" tabIndex={dock ? 0 : -1}>
+          Start free
+        </Link>
+      </div>
 
       <footer className="vt-kick">
         <div className="vt-wrap">

@@ -4,9 +4,9 @@ import { CHECKOUT_READY, PRO, SUPPORT_EMAIL } from "@/lib/pro";
 import "@/components/landing/landing.css";
 
 const ROWS: [string, string, string][] = [
-  ["Receipts read for you", `${PRO.freeReceipts} in total`, `Up to ${PRO.receiptsPerMonth} a month`],
+  ["Receipts read for you", `${PRO.freeReceipts} in total, one time`, `Up to ${PRO.receiptsPerMonth} a month`],
   ["Questions to Chip, the assistant", `${PRO.freeChipPerMonth} a month`, `${PRO.chipPerMonth} a month`],
-  ["Machines, products and sales", "Included", "Included"],
+  ["Machines, products and the sales totals you type in", "Included", "Included"],
   ["Profit on every item", "Included", "Included"],
   ["CSV import and export", "Included", "Included"],
 ];
@@ -24,6 +24,7 @@ export default function Pricing() {
       <header className="vt-machine">
         <nav className="vt-wrap vt-nav" aria-label="Main">
           <Link to="/" className="vt-name"><span aria-hidden>VT</span>VendingTrackr</Link>
+          <Link to="/auth?mode=signup">Start free</Link>
           <Link to="/auth">Sign in</Link>
         </nav>
       </header>
@@ -31,8 +32,13 @@ export default function Pricing() {
         <h1>Pricing</h1>
         <p>
           VendingTrackr reads your store receipts and works out what you keep on every item in your vending machines.
-          Your first {PRO.freeReceipts} receipts are free, with no card needed. If you want more, Pro is ${PRO.price} a month.
+          You type in your own sell prices and sales totals.
         </p>
+        <p>
+          <strong>{PRO.freeReceipts} receipts free. No credit card required.</strong> It’s ${PRO.price}/month after your{" "}
+          {PRO.freeReceipts} free receipts, and only if you choose Pro.
+        </p>
+        <Link to="/auth?mode=signup" className="vt-start vt-buy">Start free</Link>
 
         <table className="vt-plans">
           <thead>
@@ -54,10 +60,15 @@ export default function Pricing() {
         </table>
 
         <Link to="/auth?mode=signup" className="vt-start vt-buy">Start free</Link>
+        <p>{PRO.freeReceipts} receipts free. No credit card required.</p>
         {!CHECKOUT_READY && <p>Pro isn’t open for purchase yet. You can start on Free today.</p>}
 
         <h2>How Pro billing works</h2>
         <ul>
+          <li>
+            The {PRO.freeReceipts} free receipts are a one-time allowance for your account. Only receipts that were read
+            successfully count, so a photo that fails doesn’t use one up.
+          </li>
           <li>Pro is ${PRO.price} US dollars a month, plus any tax that applies where you live.</li>
           <li>It renews every month until you cancel. Cancel any time in Settings, and Pro keeps working until the end of the month you paid for.</li>
           <li>You can get a full refund of any payment if you ask within 14 days. See the <Link to="/refunds">refund policy</Link>.</li>

@@ -92,7 +92,7 @@ function json(body: unknown, status = 200): Response {
 
 // Why a receipt wasn't read, in words for the person holding it.
 const LIMIT_MESSAGES: Record<string, { status: number; error: string }> = {
-  free_used: { status: 402, error: "You’ve used your 3 free receipts. Get Pro to keep reading them." },
+  free_used: { status: 402, error: "You’ve used your 10 free receipts. Get Pro to keep reading them." },
   too_fast: { status: 429, error: "That’s a lot of receipts at once. Wait a minute, then upload this one again." },
   day_limit: { status: 429, error: "You’ve reached today’s limit for receipts. Try this one again tomorrow." },
   month_limit: { status: 429, error: "You’ve read 150 receipts this month, which is the Pro limit. It resets on the 1st." },
@@ -1163,7 +1163,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       });
     }
 
-    // ─── PLAN AND LIMITS: 3 free receipts, then Pro ───
+    // ─── PLAN AND LIMITS: 10 free receipts, then Pro ───
     const { data: turn, error: turnError } = await supabase.rpc("start_receipt_read", { p_user: user.id, p_receipt: receipt_id });
     if (turnError || !turn) {
       console.error("Could not check receipt limits:", turnError);

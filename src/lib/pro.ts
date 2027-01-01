@@ -2,11 +2,14 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { queryClient } from "@/lib/query-client";
 
-/** What Pro costs and includes. The limits themselves are enforced in the database (receipt_limits). */
+/**
+ * What Pro costs and includes. The limits themselves are enforced in the database (receipt_limits).
+ * Free is a one-time allowance per account, not a monthly one.
+ */
 export const PRO = {
   price: 29,
   receiptsPerMonth: 150,
-  freeReceipts: 3,
+  freeReceipts: 10,
   chipPerMonth: 200,
   freeChipPerMonth: 20,
 };
