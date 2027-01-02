@@ -1,4 +1,5 @@
 import { costSummary } from "../_shared/receipt-math.ts";
+import { relayAnswer } from "../_shared/chat-stream.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -694,7 +695,7 @@ serve(async (req) => {
       });
     }
 
-    const { messages: rawMessages, receipt_context } = await req.json();
+    const { messages: rawMessages, receipt_context, save_chat } = await req.json();
     const messages = (Array.isArray(rawMessages) ? rawMessages : [])
       .filter((m: any) => (m?.role === "user" || m?.role === "assistant") && typeof m.content === "string")
       .map((m: any) => ({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) }));
@@ -860,72 +861,31 @@ ${priceComparisons}
       throw new Error("Unsupported provider");
     }
 
-    const wrapStreamWithLogging = (originalStream: ReadableStream<Uint8Array>, transformFn?: (line: string, controller: ReadableStreamDefaultController) => string | null) => {
-      const reader = originalStream.getReader();
-      const decoder = new TextDecoder();
-      const encoder = new TextEncoder();
-      let outputChars = 0;
+    // Older copies of the app don't tell people that chats are saved, so theirs aren't.
+    const chatId = save_chat === true ? crypto.randomUUID() : null;
+    const question = [...messages].reverse().find((m: any) => m.role === "user")?.content ?? "";
 
-      return new ReadableStream({
-        async pull(controller) {
-          const { done, value } = await reader.read();
-          if (done) {
-            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
-            controller.close();
-            logUsage(supabase, user!.id, "chip_chat", aiConfig.model, inputChars, outputChars);
-            return;
-          }
-          const text = decoder.decode(value, { stream: true });
-          for (const line of text.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            const jsonStr = line.slice(6).trim();
-            if (!jsonStr || jsonStr === "[DONE]") continue;
-            try {
-              if (transformFn) {
-                const content = transformFn(jsonStr, controller);
-                if (content) outputChars += content.length;
-              } else {
-                const evt = JSON.parse(jsonStr);
-                const content = evt.choices?.[0]?.delta?.content;
-                if (content) outputChars += content.length;
-                controller.enqueue(encoder.encode(`data: ${jsonStr}\n\n`));
-              }
-            } catch {}
-          }
-        },
+    const pick = aiConfig.provider === "anthropic"
+      ? (evt: any) => evt.type === "content_block_delta" ? evt.delta?.text : null
+      : aiConfig.provider === "google"
+      ? (evt: any) => evt.candidates?.[0]?.content?.parts?.[0]?.text
+      : (evt: any) => evt.choices?.[0]?.delta?.content;
+
+    const stream = relayAnswer(streamRes.body!, pick, async (answer, finished) => {
+      await logUsage(supabase, user!.id, "chip_chat", aiConfig.model, inputChars, answer.length);
+      if (!chatId) return;
+      const { error } = await supabase.from("chip_chats").insert({
+        id: chatId, user_id: user!.id, question, answer, finished, model: aiConfig.model,
       });
-    };
+      if (error) console.error("Could not save Chip chat:", error.message);
+    });
 
-    if (aiConfig.provider === "anthropic") {
-      const stream = wrapStreamWithLogging(streamRes.body!, (jsonStr, controller) => {
-        const evt = JSON.parse(jsonStr);
-        if (evt.type === "content_block_delta" && evt.delta?.text) {
-          const encoder = new TextEncoder();
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: evt.delta.text } }] })}\n\n`));
-          return evt.delta.text;
-        }
-        return null;
-      });
-      return new Response(stream, { headers: { ...corsHeaders, "Content-Type": "text/event-stream" } });
-    }
-
-    if (aiConfig.provider === "google") {
-      const stream = wrapStreamWithLogging(streamRes.body!, (jsonStr, controller) => {
-        const evt = JSON.parse(jsonStr);
-        const content = evt.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (content) {
-          const encoder = new TextEncoder();
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`));
-          return content;
-        }
-        return null;
-      });
-      return new Response(stream, { headers: { ...corsHeaders, "Content-Type": "text/event-stream" } });
-    }
-
-    const stream = wrapStreamWithLogging(streamRes.body!);
     return new Response(stream, {
-      headers: { ...corsHeaders, "Content-Type": "text/event-stream" },
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "text/event-stream",
+        ...(chatId ? { "x-chip-chat-id": chatId, "Access-Control-Expose-Headers": "x-chip-chat-id" } : {}),
+      },
     });
   } catch (e) {
     console.error("chip-chat error:", e);

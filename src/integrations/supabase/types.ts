@@ -150,6 +150,39 @@ export type Database = {
         }
         Relationships: []
       }
+      chip_chats: {
+        Row: {
+          answer: string
+          created_at: string
+          finished: boolean
+          id: string
+          model: string | null
+          question: string
+          rating: number | null
+          user_id: string
+        }
+        Insert: {
+          answer: string
+          created_at?: string
+          finished?: boolean
+          id: string
+          model?: string | null
+          question: string
+          rating?: number | null
+          user_id: string
+        }
+        Update: {
+          answer?: string
+          created_at?: string
+          finished?: boolean
+          id?: string
+          model?: string | null
+          question?: string
+          rating?: number | null
+          user_id?: string
+        }
+        Relationships: []
+      }
       chip_memories: {
         Row: {
           created_at: string
@@ -677,6 +710,10 @@ export type Database = {
       }
     }
     Functions: {
+      rate_chip_chat: {
+        Args: { p_chat: string; p_rating: number | null }
+        Returns: boolean
+      }
       decrypt_ai_key: {
         Args: { enc_key: string; encrypted_text: string }
         Returns: string

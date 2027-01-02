@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -6,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Bot, ChevronDown, ChevronUp, Send, Bookmark, Trash2, Sparkles, Copy, Check, Loader2 } from "lucide-react";
+import { Bot, ChevronDown, ChevronUp, Send, Bookmark, Trash2, Sparkles, Copy, Check, Loader2, ThumbsUp, ThumbsDown } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import ProDialog from "@/components/ProDialog";
 import { useReceiptPlan } from "@/hooks/use-receipt-plan";
@@ -16,6 +17,9 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   isUploading?: boolean;
+  /** Set once the answer has been saved, so it can be rated. */
+  chatId?: string;
+  rating?: 1 | -1 | null;
 }
 
 interface Memory {
@@ -96,6 +100,8 @@ export default function Chat() {
         body: JSON.stringify({
           messages: chatMessages.filter(m => !m.isUploading).map(({ role, content }) => ({ role, content })),
           ...extraPayload,
+          // The line under the question box tells people about this.
+          save_chat: true,
         }),
       });
 
@@ -172,6 +178,11 @@ export default function Chat() {
             }
           } catch {}
         }
+      }
+
+      const chatId = resp.headers.get("x-chip-chat-id");
+      if (chatId && assistantSoFar) {
+        setMessages((prev) => prev.map((m, i) => i === prev.length - 1 && m.role === "assistant" ? { ...m, chatId } : m));
       }
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -382,6 +393,19 @@ export default function Chat() {
     }
   };
 
+  const rate = async (msg: Message, value: 1 | -1) => {
+    const before = msg.rating ?? null;
+    const next = before === value ? null : value;
+    const show = (rating: 1 | -1 | null) =>
+      setMessages((prev) => prev.map((m) => m.chatId === msg.chatId ? { ...m, rating } : m));
+    show(next);
+    const { data, error } = await supabase.rpc("rate_chip_chat", { p_chat: msg.chatId!, p_rating: next });
+    if (error || !data) {
+      show(before);
+      toast({ title: "Couldn’t save your rating", description: "Try again in a moment.", variant: "destructive" });
+    }
+  };
+
   const deleteMemory = async (id: string) => {
     await supabase.from("chip_memories").delete().eq("id", id);
     setMemories((prev) => prev.filter((m) => m.id !== id));
@@ -514,6 +538,22 @@ export default function Chat() {
                         >
                           <Bookmark className="h-3 w-3" /> Save to Memory
                         </button>
+                        {msg.chatId && ([1, -1] as const).map((value) => {
+                          const Icon = value === 1 ? ThumbsUp : ThumbsDown;
+                          const on = msg.rating === value;
+                          return (
+                            <button
+                              key={value}
+                              type="button"
+                              onClick={() => rate(msg, value)}
+                              aria-label={value === 1 ? "Good answer" : "Bad answer"}
+                              aria-pressed={on}
+                              className={`-m-2 p-2 transition-colors ${on ? "text-primary" : "text-muted-foreground hover:text-primary"}`}
+                            >
+                              <Icon className="h-3.5 w-3.5" fill={on ? "currentColor" : "none"} />
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -574,6 +614,10 @@ export default function Chat() {
             <Send className="h-4 w-4" />
           </Button>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          We save chats for 90 days and may read them to check Chip’s answers.{" "}
+          <Link to="/privacy" className="underline underline-offset-2">Privacy</Link>
+        </p>
       </form>
     </div>
   );

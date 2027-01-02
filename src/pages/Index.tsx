@@ -96,6 +96,7 @@ export default function Index() {
   const loadDashboard = useCallback(async () => {
     if (!user) return;
     setLoading(true);
+    setLoadFailed(false);
 
     const monthStart = format(startOfMonth(selectedMonth), "yyyy-MM-dd");
     const monthEnd = format(endOfMonth(selectedMonth), "yyyy-MM-dd");

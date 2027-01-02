@@ -72,7 +72,7 @@ export default function ReceiptDetail() {
 
   const validation = checkReceipt({lines:items.map(i => ({kind:lineKindOf(i.line_kind,i.line_total),line_total:Number(i.line_total),qty:i.qty})),
     subtotal:receipt.subtotal,tax:receipt.tax,total:receipt.total,discountTotal:receipt.discount_total,
-    headerCount:receipt.item_count,readMethod:receipt.read_method === "fallback" ? "fallback" : "ai",cutOff:false,
+    headerCount:receipt.item_count,readMethod:receipt.receipt_type === "csv_import" ? "csv" : receipt.read_method === "fallback" ? "fallback" : "ai",cutOff:false,
     dateFound:true,duplicate:false,linesToCheck:items.filter(i=>i.needs_review).length});
   const status = getReceiptStatus(receipt.parse_status === "PARSED" && !validation.ok ? "PARTIAL_PARSE" : receipt.parse_status);
   const StatusIcon = status.icon;

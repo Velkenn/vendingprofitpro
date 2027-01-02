@@ -71,6 +71,13 @@
       "when": 1798849401370,
       "tag": "0009_receipt_cost_view_private_access",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798858800000,
+      "tag": "0010_chip_chats",
+      "breakpoints": true
     }
   ]
 }

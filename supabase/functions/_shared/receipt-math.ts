@@ -84,7 +84,8 @@ export function checkReceipt(input: CheckInput): CheckResult {
   let itemsGap: number | null = null;
   let feesAfterSubtotal = 0;
   if (input.subtotal == null) {
-    reasons.push("no_subtotal");
+    // Spreadsheets have no subtotal to compare with.
+    if (input.readMethod !== "csv") reasons.push("no_subtotal");
   } else {
     // Fees print either above the subtotal (bag fee) or below it (delivery fee, tip).
     const without = cents(inSubtotal - input.subtotal);

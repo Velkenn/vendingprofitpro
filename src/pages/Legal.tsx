@@ -36,8 +36,13 @@ const PAGES: Record<"privacy" | "terms" | "refunds", { title: string; body: Reac
             from them (contract).
           </li>
           <li>
-            <strong>What you type in:</strong> products, sell prices, machines, their locations, sales totals, questions
-            to Chip and the notes you save from it (contract).
+            <strong>What you type in:</strong> products, sell prices, machines, their locations, sales totals and
+            the notes you save from Chip (contract).
+          </li>
+          <li>
+            <strong>Your chats with Chip:</strong> your questions, Chip’s answers, and any thumbs up or down. We may read
+            them to check that the answers are right and fix the ones that aren’t. We have a legitimate interest in
+            making Chip more accurate. Chats from before January 2027 weren’t saved.
           </li>
           <li>
             <strong>Your plan:</strong> whether you’re on Free or Pro, plus the customer and subscription numbers Paddle
@@ -81,8 +86,9 @@ const PAGES: Record<"privacy" | "terms" | "refunds", { title: string; body: Reac
 
         <h2>How long we keep it</h2>
         <ul>
-          <li><strong>Account, receipts and everything you enter:</strong> as long as you have an account.</li>
+          <li><strong>Account, receipts and everything else you enter:</strong> as long as you have an account.</li>
           <li><strong>A receipt you delete:</strong> the photo or PDF and its items are deleted right away.</li>
+          <li><strong>Chats with Chip:</strong> 90 days, then they’re deleted automatically.</li>
           <li><strong>Usage counts and plan details:</strong> as long as you have an account.</li>
           <li>
             <strong>After you ask us to delete your account:</strong> everything above is deleted within 30 days. Copies
@@ -295,7 +301,7 @@ export default function Legal({ page }: { page: keyof typeof PAGES }) {
       </header>
       <main className="vt-wrap vt-legal">
         <h1>{title}</h1>
-        <p className="vt-date">Last changed December 28, 2026</p>
+        <p className="vt-date">Last changed {page === "privacy" ? "January 1, 2027" : "December 28, 2026"}</p>
         {body}
       </main>
       <footer className="vt-kick">
