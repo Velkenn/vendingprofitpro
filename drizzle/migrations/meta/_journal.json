@@ -29,6 +29,13 @@
       "when": 1798844294061,
       "tag": "0003_free_plan_ten_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798848542777,
+      "tag": "0004_receipt_checks_and_item_costs",
+      "breakpoints": true
     }
   ]
 }

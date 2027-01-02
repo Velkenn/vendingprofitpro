@@ -164,8 +164,8 @@ const EXTRACT_TOOL = {
               qty: { type: "integer" },
               pack_size: { type: "integer" },
               pack_size_uom: { type: "string" },
-              line_total: { type: "number" },
-              unit_cost: { type: "number" },
+              line_total: { type: "number", description: "What was paid for this line after any discount printed for this item" },
+              line_kind: { type: "string", enum: ["product", "discount", "deposit", "fee", "refund"] },
             },
             required: ["raw_name", "qty", "line_total"],
           },
@@ -176,28 +176,8 @@ const EXTRACT_TOOL = {
   },
 };
 
-interface ParsedItem {
-  raw_name: string;
-  normalized_name?: string;
-  qty: number;
-  pack_size?: number;
-  pack_size_uom?: string;
-  line_total: number;
-  unit_cost?: number;
-}
-
-interface ParsedReceipt {
-  receipt_type: string;
-  vendor: string;
-  receipt_date: string;
-  receipt_identifier?: string;
-  store_location?: string;
-  item_count: number;
-  subtotal?: number;
-  tax?: number;
-  total?: number;
-  items: ParsedItem[];
-}
+import { parseReceiptText } from "./regex.ts";
+import { checkReceipt, choosePackSize, lineKindOf, lineUnitCost, matchNames, packSizeFromName } from "../_shared/receipt-math.ts";
 
 // Extract text from PDF preserving line structure by grouping by Y-coordinate
 async function extractPdfText(pdfBytes: Uint8Array): Promise<string> {
@@ -230,324 +210,6 @@ async function extractPdfText(pdfBytes: Uint8Array): Promise<string> {
   return pages.join("\n\n");
 }
 
-// Extract a date in MM/DD/YYYY or MM/DD/YY format and return as YYYY-MM-DD
-function extractDate(text: string): string | null {
-  const m = text.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
-  if (!m) return null;
-  const month = m[1].padStart(2, "0");
-  const day = m[2].padStart(2, "0");
-  let year = m[3];
-  if (year.length === 2) year = "20" + year;
-  return `${year}-${month}-${day}`;
-}
-
-// Extract a dollar amount from text
-function extractAmount(text: string, pattern: RegExp): number | null {
-  const m = text.match(pattern);
-  if (!m) return null;
-  return parseFloat(m[1]);
-}
-
-// Extract pack size info from item name
-function extractPackSize(name: string): { pack_size?: number; pack_size_uom?: string } {
-  const m = name.match(/(\d+)\s*(pk|ct|oz|fl\s*oz|count|pack)\b/i);
-  if (!m) return {};
-  return { pack_size: parseInt(m[1]), pack_size_uom: m[2].toLowerCase().replace(/\s+/g, "") };
-}
-
-// ─── SAM'S CLUB PARSER ────────────────────────────────────────────
-function parseSamsReceipt(text: string): ParsedReceipt | null {
-  const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
-  const items: ParsedItem[] = [];
-
-  // Detect Scan & Go vs regular Sam's
-  const isScanAndGo = /scan\s*&\s*go/i.test(text);
-  const receiptType = isScanAndGo ? "sams_scan_and_go" : "sams_scan_and_go"; // default to scan_and_go for sams
-
-  // Extract date
-  const receiptDate = extractDate(text) || new Date().toISOString().slice(0, 10);
-
-  // Extract TC number
-  const tcMatch = text.match(/TC#?\s*:?\s*(\d[\d\s\-]+\d)/i);
-  const receiptIdentifier = tcMatch ? tcMatch[1].replace(/\s+/g, "") : undefined;
-
-  // Extract store location
-  const storeMatch = text.match(/(?:Sam'?s\s*Club)\s*#?\s*(\d+)/i) || text.match(/Club\s*#?\s*(\d+)/i);
-  const storeLocation = storeMatch ? `Sam's Club #${storeMatch[1]}` : undefined;
-
-  // Sam's Club item patterns:
-  // Pattern 1: "981234  MONSTER ENRGY  1  8.98  E"
-  // Pattern 2: "ITEM DESCRIPTION  8.98  E"
-  const samsItemRegex = /^(\d{4,8})?\s*(.+?)\s{2,}(\d+)\s{2,}(-?\d+\.\d{2})\s*[A-Z]?\s*$/;
-  const samsItemRegex2 = /^(.+?)\s{2,}(\d+)\s{2,}(-?\d+\.\d{2})\s*[A-Z]?\s*$/;
-  // Simple pattern: description followed by price at end
-  const simpleItemRegex = /^(\d{4,8})?\s*(.+?)\s+(-?\d+\.\d{2})\s*[A-Z]?\s*$/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Skip header/footer lines
-    if (/^(subtotal|tax|total|change|visa|mastercard|amex|debit|cash|member|thank|---|page|\*)/i.test(line)) continue;
-    if (/TC#|Scan\s*&\s*Go|Sam'?s\s*Club|^\d{1,2}[\/\-]\d{1,2}[\/\-]/i.test(line)) continue;
-
-    let match = line.match(samsItemRegex);
-    if (match) {
-      const rawName = (match[1] ? match[1] + " " : "") + match[2].trim();
-      const qty = parseInt(match[3]);
-      const lineTotal = parseFloat(match[4]);
-      const packInfo = extractPackSize(rawName);
-      const divisor = qty * (packInfo.pack_size || 1);
-      items.push({
-        raw_name: rawName,
-        qty,
-        line_total: lineTotal,
-        unit_cost: divisor > 0 ? Math.round((lineTotal / divisor) * 100) / 100 : undefined,
-        ...packInfo,
-      });
-      continue;
-    }
-
-    match = line.match(samsItemRegex2);
-    if (match) {
-      const rawName = match[1].trim();
-      const qty = parseInt(match[2]);
-      const lineTotal = parseFloat(match[3]);
-      if (rawName.length < 3) continue;
-      const packInfo = extractPackSize(rawName);
-      const divisor = qty * (packInfo.pack_size || 1);
-      items.push({
-        raw_name: rawName,
-        qty,
-        line_total: lineTotal,
-        unit_cost: divisor > 0 ? Math.round((lineTotal / divisor) * 100) / 100 : undefined,
-        ...packInfo,
-      });
-      continue;
-    }
-
-    match = line.match(simpleItemRegex);
-    if (match) {
-      const rawName = ((match[1] || "") + " " + match[2]).trim();
-      const lineTotal = parseFloat(match[3]);
-      if (rawName.length < 3 || lineTotal === 0) continue;
-      // Skip if it looks like a summary line
-      if (/subtotal|tax|total|balance|tender/i.test(rawName)) continue;
-      const packInfo = extractPackSize(rawName);
-      items.push({
-        raw_name: rawName,
-        qty: 1,
-        line_total: lineTotal,
-        unit_cost: lineTotal / (packInfo.pack_size || 1),
-        ...packInfo,
-      });
-    }
-  }
-
-  if (items.length === 0) return null;
-
-  const subtotal = extractAmount(text, /subtotal\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const tax = extractAmount(text, /tax\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const total = extractAmount(text, /total\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-
-  return {
-    receipt_type: receiptType,
-    vendor: "sams",
-    receipt_date: receiptDate,
-    receipt_identifier: receiptIdentifier,
-    store_location: storeLocation,
-    item_count: items.length,
-    subtotal: subtotal ?? undefined,
-    tax: tax ?? undefined,
-    total: total ?? undefined,
-    items,
-  };
-}
-
-// ─── WALMART IN-STORE PARSER ──────────────────────────────────────
-function parseWalmartStoreReceipt(text: string): ParsedReceipt | null {
-  const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
-  const items: ParsedItem[] = [];
-
-  const receiptDate = extractDate(text) || new Date().toISOString().slice(0, 10);
-
-  // Extract identifiers like ST# OP# TE# TR#
-  const idMatch = text.match(/TC#?\s*:?\s*([\d\s\-]+)/i) || text.match(/TR#?\s*:?\s*(\d+)/i);
-  const receiptIdentifier = idMatch ? idMatch[1].trim().replace(/\s+/g, "") : undefined;
-
-  // Store location
-  const storeMatch = text.match(/ST#?\s*:?\s*(\d+)/i) || text.match(/Walmart\s*(?:Store)?\s*#?\s*(\d+)/i);
-  const storeLocation = storeMatch ? `Walmart #${storeMatch[1]}` : undefined;
-
-  // Walmart patterns:
-  // "GREAT VALUE WATER  3.98 O"  (description, price, tax code)
-  // Then optionally on next line: "2 @ 1.99/ea" (multi-qty)
-  const walmartItemRegex = /^(.+?)\s{2,}(-?\d+\.\d{2})\s*([A-Z])?\s*$/;
-  const qtyLineRegex = /^(\d+)\s*@\s*(\d+\.\d{2})/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // Skip header/footer/summary lines
-    if (/^(subtotal|tax|total|change|visa|mastercard|amex|debit|cash|tend|thank|---|ST#|OP#|TE#|TR#|\*|walmart|saving)/i.test(line)) continue;
-    if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]/.test(line)) continue;
-
-    const match = line.match(walmartItemRegex);
-    if (match) {
-      const rawName = match[1].trim();
-      const lineTotal = parseFloat(match[2]);
-
-      // Skip summary-like entries
-      if (/subtotal|tax|total|balance|tender|change due/i.test(rawName)) continue;
-      if (rawName.length < 2) continue;
-
-      let qty = 1;
-      // Check next line for qty pattern
-      if (i + 1 < lines.length) {
-        const qtyMatch = lines[i + 1].match(qtyLineRegex);
-        if (qtyMatch) {
-          qty = parseInt(qtyMatch[1]);
-          i++; // skip qty line
-        }
-      }
-
-      const packInfo = extractPackSize(rawName);
-      const divisor = qty * (packInfo.pack_size || 1);
-      items.push({
-        raw_name: rawName,
-        qty,
-        line_total: lineTotal,
-        unit_cost: divisor > 0 ? Math.round((lineTotal / divisor) * 100) / 100 : undefined,
-        ...packInfo,
-      });
-    }
-  }
-
-  if (items.length === 0) return null;
-
-  const subtotal = extractAmount(text, /subtotal\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const tax = extractAmount(text, /tax\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const total = extractAmount(text, /total\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-
-  return {
-    receipt_type: "walmart_store",
-    vendor: "walmart",
-    receipt_date: receiptDate,
-    receipt_identifier: receiptIdentifier,
-    store_location: storeLocation,
-    item_count: items.length,
-    subtotal: subtotal ?? undefined,
-    tax: tax ?? undefined,
-    total: total ?? undefined,
-    items,
-  };
-}
-
-// ─── WALMART DELIVERY PARSER ──────────────────────────────────────
-function parseWalmartDeliveryReceipt(text: string): ParsedReceipt | null {
-  const lines = text.split("\n").map(l => l.trim()).filter(Boolean);
-  const items: ParsedItem[] = [];
-
-  const receiptDate = extractDate(text) || new Date().toISOString().slice(0, 10);
-
-  const orderMatch = text.match(/Order\s*#?\s*:?\s*([\d\-]+)/i);
-  const receiptIdentifier = orderMatch ? orderMatch[1] : undefined;
-
-  // Delivery items often appear as: "Product Name  Qty X  $Price" or similar
-  // Pattern: description, qty, price
-  const deliveryItemRegex = /^(.+?)\s{2,}(?:(?:Qty|x)\s*)?(\d+)\s{2,}\$?(-?\d+\.\d{2})\s*$/i;
-  // Or: description then price (qty=1)
-  const simpleDeliveryRegex = /^(.+?)\s{2,}\$?(-?\d+\.\d{2})\s*$/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    if (/^(subtotal|tax|total|order|delivery|shipping|thank|walmart|saving|fee|tip)/i.test(line)) continue;
-    if (/^\d{1,2}[\/\-]\d{1,2}[\/\-]/.test(line)) continue;
-
-    let match = line.match(deliveryItemRegex);
-    if (match) {
-      const rawName = match[1].trim();
-      const qty = parseInt(match[2]);
-      const lineTotal = parseFloat(match[3]);
-      if (rawName.length < 2 || /subtotal|tax|total|fee/i.test(rawName)) continue;
-      const packInfo = extractPackSize(rawName);
-      const divisor = qty * (packInfo.pack_size || 1);
-      items.push({
-        raw_name: rawName,
-        qty,
-        line_total: lineTotal,
-        unit_cost: divisor > 0 ? Math.round((lineTotal / divisor) * 100) / 100 : undefined,
-        ...packInfo,
-      });
-      continue;
-    }
-
-    match = line.match(simpleDeliveryRegex);
-    if (match) {
-      const rawName = match[1].trim();
-      const lineTotal = parseFloat(match[2]);
-      if (rawName.length < 2 || lineTotal === 0) continue;
-      if (/subtotal|tax|total|fee|delivery|shipping|tip|order|balance/i.test(rawName)) continue;
-      const packInfo = extractPackSize(rawName);
-      items.push({
-        raw_name: rawName,
-        qty: 1,
-        line_total: lineTotal,
-        unit_cost: lineTotal / (packInfo.pack_size || 1),
-        ...packInfo,
-      });
-    }
-  }
-
-  if (items.length === 0) return null;
-
-  const subtotal = extractAmount(text, /subtotal\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const tax = extractAmount(text, /tax\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-  const total = extractAmount(text, /total\s*:?\s*\$?\s*(\d+\.\d{2})/i);
-
-  return {
-    receipt_type: "walmart_delivery",
-    vendor: "walmart",
-    receipt_date: receiptDate,
-    receipt_identifier: receiptIdentifier,
-    store_location: undefined,
-    item_count: items.length,
-    subtotal: subtotal ?? undefined,
-    tax: tax ?? undefined,
-    total: total ?? undefined,
-    items,
-  };
-}
-
-// ─── ORCHESTRATOR ─────────────────────────────────────────────────
-function parseReceiptText(rawText: string): ParsedReceipt | null {
-  const lower = rawText.toLowerCase();
-
-  // Detect type and try appropriate parser
-  if (/sam'?s\s*club|scan\s*&\s*go/i.test(rawText)) {
-    const result = parseSamsReceipt(rawText);
-    if (result && result.items.length > 0) return result;
-  }
-
-  if (/order\s*#|delivery|walmart\.com/i.test(rawText)) {
-    const result = parseWalmartDeliveryReceipt(rawText);
-    if (result && result.items.length > 0) return result;
-  }
-
-  if (/walmart/i.test(rawText)) {
-    const result = parseWalmartStoreReceipt(rawText);
-    if (result && result.items.length > 0) return result;
-  }
-
-  // Try all parsers as fallback
-  for (const parser of [parseSamsReceipt, parseWalmartStoreReceipt, parseWalmartDeliveryReceipt]) {
-    const result = parser(rawText);
-    if (result && result.items.length > 0) return result;
-  }
-
-  return null;
-}
-
 const SYSTEM_PROMPT = `You are a receipt parser. Parse the raw receipt text and extract ALL line items from ANY store (Walmart, Sam's Club, Costco, Target, Kroger, etc.).
 
 STORE NAME EXTRACTION: Extract the store/vendor name STRICTLY from the receipt header, logo, or printed store name text. Do NOT guess or infer the store based on the products listed. If no store name can be clearly identified from the receipt text, return "Unknown Store" as the vendor.
@@ -565,7 +227,21 @@ Items typically appear as product descriptions with quantities and prices. Look 
 
 CRITICAL: You MUST extract EVERY item from the text. Count carefully and do not miss any items. Do NOT include subtotals, taxes, totals, payment methods, or non-item lines.
 
-Compute unit_cost = line_total / (qty * pack_size) if pack size exists, else line_total / qty.
+QUANTITY AND PACK SIZE:
+- qty is how many of that line were bought (boxes, cases, bottles), from "Qty 2" or "2 @ 9.98". If no quantity is printed, qty is 1.
+- pack_size is how many sellable singles are inside ONE of them, only when the name prints a count: "24 pk.", "48 ct", "Pack of 3", "12 Cans". Example: "Monster Energy Zero Ultra 16 fl. oz., 24 pk." qty 2 → qty 2, pack_size 24.
+- Weights and volumes (oz, fl oz, lb, g, ml, gal) are NOT pack sizes. If the name has no count, leave pack_size out. Never guess it.
+
+LINE KINDS (line_kind):
+- "product" for anything bought.
+- "discount" for an instant saving, coupon, rollback or markdown printed as its own line. Give it a negative line_total. If a saving is printed right under one item, you may instead subtract it from that item's line_total and leave out the discount line, but never do both.
+- "deposit" for a refundable bottle or can deposit (CRV, bottle deposit).
+- "fee" for bag fees, delivery, service or shipping fees and driver tips.
+- "refund" for a returned item, with a negative line_total.
+Payment lines (cards, cash, Sam's Cash, gift cards) are not lines at all.
+
+TOTALS: subtotal, tax and total exactly as printed. Do not compute them. If one is not printed, leave it out.
+
 For normalized names, use format: {Brand/Product} – {Flavor/Variant}`;
 
 const NORMALIZE_TOOL = {
@@ -619,10 +295,22 @@ function buildUserPrompt(rawText: string): string {
   return `Here is the complete raw text extracted from ALL pages of the receipt:\n\n${rawText}\n\nParse ALL items from this text. Extract every single line item.`;
 }
 
+/** Reads a tool answer. An answer cut off mid-way is patched up and marked __cut_off, so the receipt gets checked. */
 function parseToolCallResult(toolCall: any): any {
   try {
     return JSON.parse(toolCall.function.arguments);
   } catch {
+    return markCutOff(repairJson(toolCall));
+  }
+}
+
+function markCutOff(v: any): any {
+  if (v && typeof v === "object") v.__cut_off = true;
+  return v;
+}
+
+function repairJson(toolCall: any): any {
+  {
     let cleaned = toolCall.function.arguments || "";
     cleaned = cleaned.replace(/,\s*$/g, "").replace(/[\x00-\x1F\x7F]/g, "");
     let braces = 0, brackets = 0;
@@ -765,8 +453,10 @@ async function callBuiltInAI(
   const toolCall = data.choices?.[0]?.message?.tool_calls?.[0];
   if (!toolCall) throw new Error("AI did not return structured data");
   const u = data.usage;
+  const result = parseToolCallResult(toolCall);
+  if (data.choices?.[0]?.finish_reason === "length") markCutOff(result);
   return {
-    result: parseToolCallResult(toolCall),
+    result,
     usage: u ? { input: u.prompt_tokens ?? 0, output: (u.total_tokens ?? 0) - (u.prompt_tokens ?? 0) } : undefined,
   };
 }
@@ -928,23 +618,6 @@ async function parseImageWithUserProvider(
   throw new Error(`Unknown provider: ${provider}`);
 }
 
-// Fuzzy match: check if two product names are similar enough to be the same SKU
-function fuzzyMatchSku(name1: string, name2: string): boolean {
-  const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, "").replace(/\s+/g, " ").trim();
-  const n1 = normalize(name1);
-  const n2 = normalize(name2);
-  if (n1 === n2) return true;
-  if (n1.includes(n2) || n2.includes(n1)) return true;
-  
-  const words1 = new Set(n1.split(" ").filter(w => w.length > 1));
-  const words2 = new Set(n2.split(" ").filter(w => w.length > 1));
-  if (words1.size === 0 || words2.size === 0) return false;
-  
-  let overlap = 0;
-  for (const w of words1) { if (words2.has(w)) overlap++; }
-  const smaller = Math.min(words1.size, words2.size);
-  return smaller > 0 && (overlap / smaller) >= 0.8;
-}
 
 // Normalize raw names using the user's AI
 async function normalizeNamesWithAI(

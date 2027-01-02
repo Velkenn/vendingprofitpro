@@ -325,11 +325,13 @@ export type Database = {
           created_at: string
           id: string
           is_personal: boolean
+          line_kind: string
           line_total: number
           needs_review: boolean
           normalized_name: string | null
           pack_size: number | null
           pack_size_uom: string | null
+          pack_source: string | null
           qty: number
           raw_name: string
           receipt_id: string
@@ -343,11 +345,13 @@ export type Database = {
           created_at?: string
           id?: string
           is_personal?: boolean
+          line_kind?: string
           line_total: number
           needs_review?: boolean
           normalized_name?: string | null
           pack_size?: number | null
           pack_size_uom?: string | null
+          pack_source?: string | null
           qty?: number
           raw_name: string
           receipt_id: string
@@ -360,11 +364,13 @@ export type Database = {
           created_at?: string
           id?: string
           is_personal?: boolean
+          line_kind?: string
           line_total?: number
           needs_review?: boolean
           normalized_name?: string | null
           pack_size?: number | null
           pack_size_uom?: string | null
+          pack_source?: string | null
           qty?: number
           raw_name?: string
           receipt_id?: string
@@ -420,11 +426,15 @@ export type Database = {
       }
       receipts: {
         Row: {
+          check_reasons: string[]
           created_at: string
           id: string
           item_count: number | null
+          items_gap: number | null
           parse_status: Database["public"]["Enums"]["parse_status_type"]
           pdf_url: string | null
+          raw_result: Json | null
+          read_method: string | null
           receipt_date: string
           receipt_identifier: string | null
           receipt_type: Database["public"]["Enums"]["receipt_type"] | null
@@ -438,11 +448,15 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          check_reasons?: string[]
           created_at?: string
           id?: string
           item_count?: number | null
+          items_gap?: number | null
           parse_status?: Database["public"]["Enums"]["parse_status_type"]
           pdf_url?: string | null
+          raw_result?: Json | null
+          read_method?: string | null
           receipt_date: string
           receipt_identifier?: string | null
           receipt_type?: Database["public"]["Enums"]["receipt_type"] | null
@@ -455,11 +469,15 @@ export type Database = {
           vendor: Database["public"]["Enums"]["vendor_type"]
         }
         Update: {
+          check_reasons?: string[]
           created_at?: string
           id?: string
           item_count?: number | null
+          items_gap?: number | null
           parse_status?: Database["public"]["Enums"]["parse_status_type"]
           pdf_url?: string | null
+          raw_result?: Json | null
+          read_method?: string | null
           receipt_date?: string
           receipt_identifier?: string | null
           receipt_type?: Database["public"]["Enums"]["receipt_type"] | null
@@ -604,7 +622,52 @@ export type Database = {
       }
     }
     Views: {
-      [_ in never]: never
+      receipt_item_costs: {
+        Row: {
+          cost_per_unit: number | null
+          cost_total: number | null
+          created_at: string | null
+          id: string | null
+          is_personal: boolean | null
+          line_kind: string | null
+          line_total: number | null
+          needs_review: boolean | null
+          normalized_name: string | null
+          pack_size: number | null
+          pack_size_uom: string | null
+          pack_source: string | null
+          qty: number | null
+          raw_name: string | null
+          receipt_date: string | null
+          receipt_id: string | null
+          savings_share: number | null
+          sell_price: number | null
+          sku_id: string | null
+          sku_name: string | null
+          store_location: string | null
+          tax_share: number | null
+          units: number | null
+          user_id: string | null
+          vendor: Database["public"]["Enums"]["vendor_type"] | null
+        }
+        ComputedFields: never
+        Relationships: [
+          {
+            foreignKeyName: "receipt_items_receipt_id_fkey"
+            columns: ["receipt_id"]
+            isOneToOne: false
+            referencedRelation: "receipts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "receipt_items_sku_id_fkey"
+            columns: ["sku_id"]
+            isOneToOne: false
+            referencedRelation: "skus"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Functions: {
       decrypt_ai_key: {
@@ -631,6 +694,15 @@ export type Database = {
       is_admin_user: { Args: Record<PropertyKey, never>; Returns: boolean }
       my_receipt_plan: { Args: Record<PropertyKey, never>; Returns: Json }
       plan_for: { Args: { p_user: string }; Returns: string }
+      receipt_estimates: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          business_lines: number
+          est_profit: number
+          priced_lines: number
+          receipt_id: string
+        }[]
+      }
       receipt_limits: { Args: Record<PropertyKey, never>; Returns: Json }
       receipts_used: {
         Args: { p_since: string; p_user: string }
