@@ -428,6 +428,8 @@ export type Database = {
         Row: {
           check_reasons: string[]
           created_at: string
+          discount_total: number | null
+          file_hash: string | null
           id: string
           item_count: number | null
           items_gap: number | null
@@ -450,6 +452,8 @@ export type Database = {
         Insert: {
           check_reasons?: string[]
           created_at?: string
+          discount_total?: number | null
+          file_hash?: string | null
           id?: string
           item_count?: number | null
           items_gap?: number | null
@@ -471,6 +475,8 @@ export type Database = {
         Update: {
           check_reasons?: string[]
           created_at?: string
+          discount_total?: number | null
+          file_hash?: string | null
           id?: string
           item_count?: number | null
           items_gap?: number | null
@@ -647,6 +653,7 @@ export type Database = {
           store_location: string | null
           tax_share: number | null
           units: number | null
+          unverified: boolean | null
           user_id: string | null
           vendor: Database["public"]["Enums"]["vendor_type"] | null
         }
@@ -694,6 +701,10 @@ export type Database = {
       is_admin_user: { Args: Record<PropertyKey, never>; Returns: boolean }
       my_receipt_plan: { Args: Record<PropertyKey, never>; Returns: Json }
       plan_for: { Args: { p_user: string }; Returns: string }
+      receipt_cost_summary: {
+        Args: { p_end?: string; p_start?: string }
+        Returns: Json
+      }
       receipt_estimates: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -704,6 +715,15 @@ export type Database = {
         }[]
       }
       receipt_limits: { Args: Record<PropertyKey, never>; Returns: Json }
+      receipt_product_cost: {
+        Args: {
+          p_base: number
+          p_discount: number
+          p_line: number
+          p_tax: number
+        }
+        Returns: number
+      }
       receipts_used: {
         Args: { p_since: string; p_user: string }
         Returns: number

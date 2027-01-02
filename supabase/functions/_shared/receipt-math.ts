@@ -9,6 +9,7 @@ export const LINE_KINDS: LineKind[] = ["product", "discount", "deposit", "fee", 
 /** What kind of line this is. A negative line with no kind is a discount. */
 export function lineKindOf(kind: unknown, lineTotal: number): LineKind {
   const k = typeof kind === "string" ? kind.toLowerCase().trim() : "";
+  if (k === "product" && lineTotal < 0) return "refund";
   if ((LINE_KINDS as string[]).includes(k)) return k as LineKind;
   return lineTotal < 0 ? "discount" : "product";
 }
@@ -36,6 +37,7 @@ export const PROBLEM_CODES = [
   "no_date",
   "possible_duplicate",
   "has_refund",
+  "invalid_lines",
 ] as const;
 /** Reasons that are only worth knowing. */
 export const NOTE_CODES = ["savings_spread", "items_to_check"] as const;
@@ -45,6 +47,7 @@ export interface CheckLine { kind: LineKind; line_total: number; qty: number }
 export interface CheckInput {
   lines: CheckLine[];
   subtotal: number | null;
+  discountTotal?: number | null;
   tax: number | null;
   total: number | null;
   /** The item count printed on the receipt, if any */
@@ -55,6 +58,7 @@ export interface CheckInput {
   duplicate: boolean;
   /** Lines that still need a pack size or a look */
   linesToCheck: number;
+  invalidLines?: boolean;
 }
 export interface CheckResult {
   ok: boolean;
@@ -98,13 +102,11 @@ export function checkReceipt(input: CheckInput): CheckResult {
   if (input.total == null) {
     reasons.push("no_total");
   } else if (input.subtotal != null) {
-    const diff = cents(input.total - (input.subtotal + (input.tax ?? 0) + feesAfterSubtotal));
-    if (diff < -TOLERANCE && !hasItemizedDiscount) {
-      savingsSpread = -diff;
+    const diff = cents(input.total - (input.subtotal + (input.tax ?? 0) + feesAfterSubtotal - (input.discountTotal ?? 0)));
+    if (Math.abs(diff) > TOLERANCE) reasons.push("total_mismatch");
+    if ((input.discountTotal ?? 0) > 0 && !hasItemizedDiscount) {
+      savingsSpread = input.discountTotal!;
       reasons.push("savings_spread");
-      if (savingsSpread > input.subtotal * LARGE_SAVINGS_SHARE) reasons.push("large_savings");
-    } else if (Math.abs(diff) > TOLERANCE) {
-      reasons.push("total_mismatch");
     }
   }
 
@@ -115,6 +117,7 @@ export function checkReceipt(input: CheckInput): CheckResult {
   }
   if (input.readMethod === "fallback") reasons.push("fallback_reader");
   if (input.cutOff) reasons.push("cut_off");
+  if (input.invalidLines) reasons.push("invalid_lines");
   if (!input.dateFound) reasons.push("no_date");
   if (input.duplicate) reasons.push("possible_duplicate");
   if (input.lines.some((l) => l.kind === "refund")) reasons.push("has_refund");

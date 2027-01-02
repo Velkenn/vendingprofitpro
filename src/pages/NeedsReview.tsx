@@ -1,3 +1,4 @@
+import { lineUnitCost } from "@/lib/receipt-math";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -67,7 +68,7 @@ export default function NeedsReview() {
       .order("created_at", { ascending: false })
       .limit(1);
     if (data && data.length > 0 && data[0].pack_size) {
-      setForm((prev) => ({ ...prev, pack_size: data[0].pack_size!.toString() }));
+      setForm((prev) => prev.pack_size ? prev : ({ ...prev, pack_size: data[0].pack_size!.toString() }));
     }
   };
 
@@ -120,6 +121,12 @@ export default function NeedsReview() {
   };
 
   const handleApprove = async (id: string) => {
+    const pack = form.pack_size ? Number(form.pack_size) : null;
+    const total = Number(form.line_total);
+    if (!Number.isInteger(form.qty) || form.qty <= 0 || !Number.isFinite(total) || (pack != null && (!Number.isInteger(pack) || pack <= 0))) {
+      toast({title:"Use positive whole quantities and pack sizes, and a valid line total",variant:"destructive"}); return;
+    }
+    if (!pack) { toast({title:"Confirm the number of sellable singles in one pack before approving",variant:"destructive"}); return; }
     setSaving(true);
     const { error } = await supabase
       .from("receipt_items")
@@ -130,6 +137,8 @@ export default function NeedsReview() {
         qty: form.qty,
         pack_size: form.pack_size ? parseInt(form.pack_size) : null,
         line_total: parseFloat(form.line_total),
+        unit_cost: lineUnitCost(total, form.qty, pack),
+        pack_source: "operator",
         needs_review: false,
       })
       .eq("id", id);

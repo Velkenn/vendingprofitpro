@@ -1,3 +1,6 @@
+import { useQuery } from "@tanstack/react-query";
+import { allRows, getCostItems } from "@/lib/receipt-costs";
+import { costSummary } from "@/lib/receipt-math";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -27,6 +30,8 @@ type SkuStats = {
   sku_name: string;
   total_units: number;
   avg_unit_cost: number;
+  last_cost?: number | null;
+  unknown_lines?: number;
   profit_per_unit: number;
   total_spend: number;
   sell_price: number | null;
@@ -93,28 +98,7 @@ export default function Stats() {
     const PAGE = 1000;
     const MAX_ITERATIONS = 50;
 
-    const fetchAllItems = async () => {
-      const all: ReceiptItemWithJoins[] = [];
-      for (let i = 0; i < MAX_ITERATIONS; i++) {
-        const offset = i * PAGE;
-        const { data, error } = await supabase
-          .from("receipt_items")
-          .select(`
-            *,
-            skus(sku_name, sell_price),
-            receipts!inner(receipt_date, vendor, store_location)
-          `)
-          .eq("user_id", user.id)
-          .or("is_personal.is.null,is_personal.eq.false")
-          .order("created_at", { ascending: true })
-          .range(offset, offset + PAGE - 1);
-        if (error) throw error;
-        const batch = (data as ReceiptItemWithJoins[]) || [];
-        all.push(...batch);
-        if (batch.length < PAGE) break;
-      }
-      return all;
-    };
+    const fetchAllItems = async () => (await getCostItems(user.id)).filter(i => !i.is_personal) as ReceiptItemWithJoins[];
 
     const fetchAllSales = async () => {
       const all: MachineSale[] = [];
@@ -247,7 +231,7 @@ export default function Stats() {
 
     filteredItems.forEach(item => {
       if (!item.sku_id || !item.skus) return;
-      const units = (item.qty || 1) * (item.pack_size || 1);
+      const units = (item.pack_size && item.qty ? item.qty * item.pack_size : 0);
       
       if (!groups.has(item.sku_id)) {
         groups.set(item.sku_id, {
@@ -262,15 +246,16 @@ export default function Stats() {
       const group = groups.get(item.sku_id)!;
       group.units.push(units);
       group.costs.push(item.unit_cost || 0);
-      group.total_spend += item.line_total;
+      if (units > 0) group.total_spend += item.line_total;
     });
 
     return Array.from(groups.entries())
       .map(([sku_id, group]) => {
         const total_units = group.units.reduce((sum, u) => sum + u, 0);
         const avg_unit_cost = total_units > 0 ? group.total_spend / total_units : 0;
-        const profit_per_unit = group.sell_price ? group.sell_price - avg_unit_cost : 0;
-        return { sku_id, sku_name: group.sku_name, total_units, avg_unit_cost, profit_per_unit, total_spend: group.total_spend, sell_price: group.sell_price };
+        const profit_per_unit = group.sell_price != null && total_units > 0 ? group.sell_price - avg_unit_cost : null;
+        const summary = costSummary(filteredItems.filter(i => i.sku_id === sku_id).map(i => ({cost_total: i.line_total, units: i.pack_size ? i.qty * i.pack_size : null, receipt_date: i.receipts.receipt_date, created_at: i.created_at})));
+        return { last_cost: summary.lastCost, unknown_lines: summary.linesWithoutUnits, sku_id, sku_name: group.sku_name, total_units, avg_unit_cost, profit_per_unit, total_spend: group.total_spend, sell_price: group.sell_price };
       })
       .sort((a, b) => b.total_units - a.total_units);
   };
@@ -278,13 +263,13 @@ export default function Stats() {
   const calculateBusinessMetrics = (filteredItems: ReceiptItemWithJoins[], filteredSales: MachineSale[]): BusinessMetrics => {
     let total_spend = 0, total_units = 0;
     filteredItems.forEach(item => {
-      const units = (item.qty || 1) * (item.pack_size || 1);
+      const units = (item.pack_size && item.qty ? item.qty * item.pack_size : 0);
       total_spend += item.line_total;
       total_units += units;
     });
     const total_revenue = filteredSales.reduce((sum, s) => sum + Number(s.cash_amount) + Number(s.credit_amount), 0);
     const total_profit = total_revenue - total_spend;
-    return { total_spend, total_revenue, total_profit, avg_unit_cost: total_units > 0 ? total_spend / total_units : 0, total_units };
+    return { total_spend, total_revenue, total_profit, avg_unit_cost: total_units > 0 ? filteredItems.filter(i => i.pack_size).reduce((s, i) => s + i.line_total, 0) / total_units : 0, total_units };
   };
 
   const extractCity = (location: string): string | null => {
@@ -434,12 +419,9 @@ export default function Stats() {
       }
     }
 
-    // Refresh items to reflect changes
-    const { data: refreshed } = await supabase
-      .from("receipt_items")
-      .select(`*, skus(sku_name, sell_price), receipts!inner(receipt_date, vendor, store_location)`)
-      .order("created_at", { ascending: false });
-    if (refreshed) setItems(refreshed as ReceiptItemWithJoins[]);
+    // Refresh using the same complete, adjusted-cost path as initial load.
+    const refreshed = await getCostItems(user!.id);
+    setItems(refreshed.filter(i => !i.is_personal) as ReceiptItemWithJoins[]);
 
     setStoreMerging(false);
     setStoreMergeDialogOpen(false);
@@ -450,14 +432,6 @@ export default function Stats() {
     });
   };
 
-  if (loading) {
-    return (
-      <div className="px-4 pt-6">
-        <h1 className="text-2xl font-bold tracking-tight mb-4">Stats</h1>
-        <p className="text-sm text-muted-foreground">Loading...</p>
-      </div>
-    );
-  }
 
   const filteredItems = getFilteredItems();
   const filteredSales = (() => {
@@ -468,8 +442,28 @@ export default function Stats() {
       return !isBefore(d, range.start) && !isAfter(d, range.end);
     });
   })();
-  const skuStats = calculateSkuStats(filteredItems);
-  const metrics = calculateBusinessMetrics(filteredItems, filteredSales);
+  const summaryRange = getFilterRange(timeFilter, periodOffset);
+  const startDate = summaryRange ? format(summaryRange.start, "yyyy-MM-dd") : null;
+  const endDate = summaryRange ? format(summaryRange.end, "yyyy-MM-dd") : null;
+  const summaryQuery = useQuery({
+    queryKey: ["cost-summary", user?.id, startDate, endDate], enabled: !!user,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("receipt_cost_summary", { p_start: startDate, p_end: endDate });
+      if (error) throw error;
+      return data as unknown as { metrics: BusinessMetrics & { unknown_lines: number; unverified_lines: number; line_count: number }; skus: SkuStats[] };
+    },
+  });
+  if (loading) {
+    return (
+      <div className="px-4 pt-6">
+        <h1 className="text-2xl font-bold tracking-tight mb-4">Stats</h1>
+        <p className="text-sm text-muted-foreground">Loading...</p>
+      </div>
+    );
+  }
+
+  const skuStats = summaryQuery.data?.skus ?? [];
+  const metrics = summaryQuery.data?.metrics ?? {total_spend: 0, total_revenue: 0, total_profit: 0, avg_unit_cost: null, total_units: 0};
   const storeSpend = calculateStoreSpend(filteredItems);
   const showNavigation = !["lifetime", "q1", "q2", "q3", "q4"].includes(timeFilter);
 
@@ -556,8 +550,10 @@ export default function Stats() {
         )}
       </div>
 
+      {summaryQuery.isLoading ? <p className="text-sm text-muted-foreground">Calculating all purchase costs…</p> : null}
+      {summaryQuery.isError ? <p className="text-sm text-destructive">Could not calculate totals. Please reload; no complete totals are available.</p> : null}
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 gap-3">
+      <div className={`grid grid-cols-2 gap-3 ${summaryQuery.isLoading || summaryQuery.isError ? "hidden" : ""}`}>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
             <CardTitle className="text-sm font-medium">Total Spend</CardTitle>
@@ -565,7 +561,7 @@ export default function Stats() {
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold">${metrics.total_spend.toFixed(2)}</div>
-            <p className="text-xs text-muted-foreground">Business purchases</p>
+            <p className="text-xs text-muted-foreground">Tax included; discounts deducted; deposits excluded</p>
           </CardContent>
         </Card>
         <Card>
@@ -575,19 +571,19 @@ export default function Stats() {
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className="text-2xl font-bold">${metrics.total_revenue.toFixed(2)}</div>
-            <p className="text-xs text-muted-foreground">Machine sales</p>
+            <p className="text-xs text-muted-foreground">Sales totals entered manually</p>
           </CardContent>
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
-            <CardTitle className="text-sm font-medium">Total Profit</CardTitle>
+            <CardTitle className="text-sm font-medium">Sales − purchases</CardTitle>
             <TrendingUp className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className={`text-2xl font-bold ${metrics.total_profit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
               {metrics.total_profit >= 0 ? '' : '-'}${Math.abs(metrics.total_profit).toFixed(2)}
             </div>
-            <p className="text-xs text-muted-foreground">Revenue − spend</p>
+            <p className="text-xs text-muted-foreground">Sales entered manually − purchases; not net profit</p>
           </CardContent>
         </Card>
         <Card>
@@ -596,8 +592,8 @@ export default function Stats() {
             <Package className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent className="p-4 pt-0">
-            <div className="text-2xl font-bold">${metrics.avg_unit_cost.toFixed(2)}</div>
-            <p className="text-xs text-muted-foreground">Per unit purchased</p>
+            <div className="text-2xl font-bold">{metrics.avg_unit_cost == null ? "—" : `$${metrics.avg_unit_cost.toFixed(2)}`}</div>
+            <p className="text-xs text-muted-foreground">Weighted average, known pack sizes only</p>
           </CardContent>
         </Card>
         <Card>
@@ -612,20 +608,20 @@ export default function Stats() {
         </Card>
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1">
-            <CardTitle className="text-sm font-medium">Avg Profit Margin</CardTitle>
+            <CardTitle className="text-sm font-medium">Sales/purchases ratio</CardTitle>
             <TrendingUp className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent className="p-4 pt-0">
             <div className={`text-2xl font-bold ${metrics.total_revenue > 0 ? (metrics.total_profit >= 0 ? 'text-green-600' : 'text-red-600') : ''}`}>
               {metrics.total_revenue > 0 ? `${((metrics.total_profit / metrics.total_revenue) * 100).toFixed(1)}%` : '—'}
             </div>
-            <p className="text-xs text-muted-foreground">Profit ÷ revenue</p>
+            <p className="text-xs text-muted-foreground">(Sales − purchases) ÷ sales; not net margin</p>
           </CardContent>
         </Card>
       </div>
 
       <p className="text-xs text-muted-foreground">
-        Based on {items.length.toLocaleString()} line items
+        Based on {summaryQuery.data?.metrics.line_count ?? "—"} product lines. {summaryQuery.data?.metrics.unverified_lines ?? 0} unverified; {summaryQuery.data?.metrics.unknown_lines ?? 0} need pack sizes. Pack sizes may need checking; averages use known pack sizes only.
       </p>
 
 
@@ -721,9 +717,11 @@ export default function Stats() {
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className="text-sm font-medium">${sku.avg_unit_cost.toFixed(2)}/unit</p>
+                      <p className="text-sm font-medium">{sku.total_units ? `$${sku.avg_unit_cost.toFixed(2)}/unit avg` : "Pack size needed"}</p>
+                      <p className="text-xs text-muted-foreground">Last: {sku.last_cost == null ? "—" : `$${sku.last_cost.toFixed(2)}/unit`}</p>
+                      {sku.unknown_lines ? <p className="text-xs text-muted-foreground">{sku.unknown_lines} lines need pack sizes</p> : null}
                       <p className={`text-xs ${sku.profit_per_unit >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                        {sku.profit_per_unit >= 0 ? '+' : ''}${sku.profit_per_unit.toFixed(2)} profit
+                        {sku.profit_per_unit == null ? (sku.sell_price == null ? 'Sell price needed' : 'Pack size needed') : `${sku.profit_per_unit >= 0 ? '+' : ''}$${sku.profit_per_unit.toFixed(2)} if sold`}
                       </p>
                     </div>
                   </div>

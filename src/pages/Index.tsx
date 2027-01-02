@@ -1,3 +1,5 @@
+import { useToast } from "@/hooks/use-toast";
+import { getCostItems, allRows } from "@/lib/receipt-costs";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
@@ -33,6 +35,8 @@ interface BottomSku {
 
 export default function Index() {
   const { user } = useAuth();
+  const { toast } = useToast();
+  const [loadFailed, setLoadFailed] = useState(false);
   const navigate = useNavigate();
   const { openSKUDetail } = useSKUDetail();
   const fileRef = useRef<HTMLInputElement>(null);
@@ -101,7 +105,7 @@ export default function Index() {
       // This month's receipts → items
       supabase.from("receipts").select("id").gte("receipt_date", monthStart).lte("receipt_date", monthEnd),
       // This month's machine sales
-      supabase.from("machine_sales").select("id, machine_id, cash_amount, credit_amount").gte("date", monthStart).lte("date", monthEnd),
+      allRows((offset) => supabase.from("machine_sales").select("id, machine_id, cash_amount, credit_amount").gte("date", monthStart).lte("date", monthEnd).order("id").range(offset, offset + 999)).then(data => ({ data, error: null })),
       // All machines
       supabase.from("machines").select("id, name"),
       // Needs review count
@@ -133,22 +137,16 @@ export default function Index() {
     setBestMachine(bestM?.name || "—");
 
     // Spend from receipt items this month
-    const receiptIds = (receiptRes.data || []).map(r => r.id);
-    let items: any[] = [];
-    if (receiptIds.length > 0) {
-      const { data } = await supabase
-        .from("receipt_items")
-        .select("line_total, qty, pack_size, sku_id, is_personal, skus(sell_price, sku_name)")
-        .in("receipt_id", receiptIds)
-        .eq("is_personal", false);
-      items = data || [];
-    }
+    const items = (await getCostItems(user.id, monthStart, monthEnd)).filter(i => !i.is_personal);
+    const { data: allMetrics, error: metricError } = await supabase.rpc("receipt_cost_summary", {p_start: monthStart,p_end: monthEnd});
+    if (metricError) throw metricError;
+    const metric = (allMetrics as any).metrics;
 
-    const spend = items.reduce((s, i) => s + (Number(i.line_total) || 0), 0);
+    const spend = Number(metric.total_spend);
     setTotalSpend(spend);
 
     // Units purchased
-    const units = items.reduce((s, i) => s + ((i.qty || 1) * (i.pack_size || 1)), 0);
+    const units = Number(metric.total_units);
     setUnitsPurchased(units);
 
     // Avg margin
@@ -159,7 +157,7 @@ export default function Index() {
     const skuMap = new Map<string, { skuName: string; skuId: string; revenue: number; cost: number }>();
     for (const item of items) {
       const sku = item.skus as any;
-      if (!sku?.sell_price || !item.pack_size || !item.sku_id) continue;
+      if (sku?.sell_price == null || !item.pack_size || !item.sku_id) continue;
       const id = item.sku_id;
       const entry = skuMap.get(id) || { skuName: sku.sku_name, skuId: id, revenue: 0, cost: 0 };
       entry.revenue += (item.qty || 1) * (item.pack_size || 1) * Number(sku.sell_price);
@@ -179,7 +177,7 @@ export default function Index() {
     setLoading(false);
   }, [user, selectedMonth]);
 
-  useEffect(() => { loadDashboard(); }, [loadDashboard]);
+  useEffect(() => { loadDashboard().catch(() => { setLoadFailed(true); setLoading(false); toast({title:"Could not load complete purchase costs",variant:"destructive"}); }); }, [loadDashboard]);
 
   // Upload logic
   const startProgressAnimation = useCallback(() => {
@@ -319,21 +317,23 @@ export default function Index() {
         </Button>
       </div>
 
+      {loadFailed ? <p className="text-sm text-destructive">Could not load complete totals. Reload to try again; numbers are unavailable.</p> : null}
       {/* Hero Profit Card */}
       <Card className="border-0 shadow-md bg-gradient-to-br from-primary/10 to-primary/5">
         <CardContent className="p-5">
-          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">{format(selectedMonth, "MMMM")} Profit</p>
+          <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1">{format(selectedMonth, "MMMM")} Sales − purchases</p>
           <p className={`text-4xl font-bold ${totalProfit >= 0 ? "text-primary" : "text-destructive"}`}>
-            {loading ? "—" : fmt(totalProfit)}
+            {loading || loadFailed ? "—" : fmt(totalProfit)}
           </p>
+          <p className="text-xs text-muted-foreground mt-2">Sales entered manually minus purchases, not net profit. Costs include tax and discounts; pack sizes need verification.</p>
           <div className="flex gap-6 mt-3">
             <div>
               <p className="text-xs text-muted-foreground">Revenue</p>
-              <p className="text-sm font-semibold">{loading ? "—" : fmt(totalRevenue)}</p>
+              <p className="text-sm font-semibold">{loading || loadFailed ? "—" : fmt(totalRevenue)}</p>
             </div>
             <div>
               <p className="text-xs text-muted-foreground">Spend</p>
-              <p className="text-sm font-semibold">{loading ? "—" : fmt(totalSpend)}</p>
+              <p className="text-sm font-semibold">{loading || loadFailed ? "—" : fmt(totalSpend)}</p>
             </div>
           </div>
         </CardContent>
@@ -408,7 +408,7 @@ export default function Index() {
       {bottomSkus.length > 0 && (
         <div>
           <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-1.5">
-            <TrendingDown className="h-4 w-4" /> Needs Attention
+            <TrendingDown className="h-4 w-4" /> Potential margin if everything sells
           </h2>
           <Card className="border-0 shadow-sm">
             <CardContent className="p-4 space-y-2 max-h-64 overflow-y-auto">
@@ -444,19 +444,19 @@ export default function Index() {
       <div className="grid grid-cols-3 gap-2">
         <Card className="border-0 shadow-sm">
           <CardContent className="p-3 text-center">
-            <p className="text-lg font-bold">{loading ? "—" : unitsPurchased.toLocaleString()}</p>
+            <p className="text-lg font-bold">{loading || loadFailed ? "—" : unitsPurchased.toLocaleString()}</p>
             <p className="text-[10px] text-muted-foreground leading-tight">Units Purchased</p>
           </CardContent>
         </Card>
         <Card className="border-0 shadow-sm">
           <CardContent className="p-3 text-center">
-            <p className="text-lg font-bold">{loading ? "—" : `${avgMargin.toFixed(1)}%`}</p>
-            <p className="text-[10px] text-muted-foreground leading-tight">Avg Margin</p>
+            <p className="text-lg font-bold">{loading || loadFailed ? "—" : `${avgMargin.toFixed(1)}%`}</p>
+            <p className="text-[10px] text-muted-foreground leading-tight">Sales/purchases ratio</p>
           </CardContent>
         </Card>
         <Card className="border-0 shadow-sm">
           <CardContent className="p-3 text-center">
-            <p className="text-lg font-bold truncate">{loading ? "—" : (bestMachine || "—")}</p>
+            <p className="text-lg font-bold truncate">{loading || loadFailed ? "—" : (bestMachine || "—")}</p>
             <p className="text-[10px] text-muted-foreground leading-tight">Best Machine</p>
           </CardContent>
         </Card>

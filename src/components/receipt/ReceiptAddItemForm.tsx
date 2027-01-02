@@ -1,3 +1,4 @@
+import { lineUnitCost } from "@/lib/receipt-math";
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
@@ -22,6 +23,9 @@ export default function ReceiptAddItemForm({ receiptId, onClose, onAdded }: Prop
 
   const handleAdd = async () => {
     if (!user || !newItem.raw_name || !newItem.line_total) return;
+    if (!Number.isInteger(newItem.qty) || newItem.qty <= 0 || !Number.isFinite(Number(newItem.line_total)) || (newItem.pack_size && (!Number.isInteger(Number(newItem.pack_size)) || Number(newItem.pack_size)<=0))) {
+      toast({title:"Use positive whole quantities and pack sizes, and a valid total",variant:"destructive"}); return;
+    }
     setAdding(true);
     try {
       const { error } = await supabase.from("receipt_items").insert({
@@ -31,6 +35,8 @@ export default function ReceiptAddItemForm({ receiptId, onClose, onAdded }: Prop
         qty: newItem.qty,
         pack_size: newItem.pack_size ? parseInt(newItem.pack_size) : null,
         line_total: parseFloat(newItem.line_total),
+        pack_source: newItem.pack_size ? "operator" : null,
+        unit_cost: lineUnitCost(Number(newItem.line_total), newItem.qty, newItem.pack_size ? Number(newItem.pack_size) : null),
         needs_review: true,
       });
       if (error) throw error;

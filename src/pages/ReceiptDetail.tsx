@@ -1,3 +1,4 @@
+import { checkReceipt, lineKindOf } from "@/lib/receipt-math";
 import { useEffect, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -28,6 +29,7 @@ export default function ReceiptDetail() {
   const { openSKUDetail } = useSKUDetail();
   const [receipt, setReceipt] = useState<Tables<"receipts"> | null>(null);
   const [items, setItems] = useState<Tables<"receipt_items">[]>([]);
+  const [costs, setCosts] = useState<Record<string, {cost_total: number | null; cost_per_unit: number | null}>>({});
   const [showAddForm, setShowAddForm] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [editingStore, setEditingStore] = useState(false);
@@ -37,6 +39,10 @@ export default function ReceiptDetail() {
     if (!id) return;
     supabase.from("receipts").select("*").eq("id", id).single().then(({ data }) => setReceipt(data));
     supabase.from("receipt_items").select("*").eq("receipt_id", id).then(({ data }) => setItems(data || []));
+    supabase.from("receipt_item_costs").select("id,cost_total,cost_per_unit").eq("receipt_id",id).then(({data,error}) => {
+      if (error) { toast({title:"Could not calculate item costs",variant:"destructive"}); return; }
+      setCosts(Object.fromEntries((data || []).map(c => [c.id,c])));
+    });
   };
 
   useEffect(() => { loadData(); }, [id]);
@@ -64,7 +70,11 @@ export default function ReceiptDetail() {
 
   if (!receipt) return <div className="p-4 text-muted-foreground">Loading...</div>;
 
-  const status = getReceiptStatus(receipt.parse_status);
+  const validation = checkReceipt({lines:items.map(i => ({kind:lineKindOf(i.line_kind,i.line_total),line_total:Number(i.line_total),qty:i.qty})),
+    subtotal:receipt.subtotal,tax:receipt.tax,total:receipt.total,discountTotal:receipt.discount_total,
+    headerCount:receipt.item_count,readMethod:receipt.read_method === "fallback" ? "fallback" : "ai",cutOff:false,
+    dateFound:true,duplicate:false,linesToCheck:items.filter(i=>i.needs_review).length});
+  const status = getReceiptStatus(receipt.parse_status === "PARSED" && !validation.ok ? "PARTIAL_PARSE" : receipt.parse_status);
   const StatusIcon = status.icon;
 
   return (
@@ -73,7 +83,10 @@ export default function ReceiptDetail() {
         <ArrowLeft className="h-4 w-4" /> Back
       </Button>
 
-      <ReceiptStatusBanner status={receipt.parse_status} />
+      <ReceiptStatusBanner status={receipt.parse_status === "PARSED" && !validation.ok ? "PARTIAL_PARSE" : receipt.parse_status} />
+      {validation.itemsGap != null && Math.abs(validation.itemsGap)>0.02 ? <p className="text-sm text-destructive mb-3">Items differ from subtotal by ${Math.abs(validation.itemsGap).toFixed(2)}. Check missing items or discounts.</p> : null}
+      {validation.reasons.includes("total_mismatch") ? <p className="text-sm text-destructive mb-3">Subtotal, tax and printed discounts do not explain the receipt total. Check the original.</p> : null}
+      <p className="text-xs text-muted-foreground mb-3">Product costs include proportional tax and printed discounts; refundable deposits are excluded. Historical classifications and pack sizes may need checking.</p>
 
       <Card className="border-0 shadow-sm mb-4">
         <CardHeader className="pb-2">
@@ -142,9 +155,9 @@ export default function ReceiptDetail() {
           {receipt.receipt_identifier && <p>ID: {receipt.receipt_identifier}</p>}
           {receipt.store_location && <p>Location: {receipt.store_location}</p>}
           <div className="flex gap-4 pt-2 font-medium">
-            <span>Subtotal: ${Number(receipt.subtotal || 0).toFixed(2)}</span>
-            <span>Tax: ${Number(receipt.tax || 0).toFixed(2)}</span>
-            <span>Total: ${Number(receipt.total || 0).toFixed(2)}</span>
+            <span>Subtotal: ${(receipt.subtotal == null ? "—" : Number(receipt.subtotal).toFixed(2))}</span>
+            <span>Tax: ${(receipt.tax == null ? "—" : Number(receipt.tax).toFixed(2))}</span>
+            <span>Total: ${(receipt.total == null ? "—" : Number(receipt.total).toFixed(2))}</span>
           </div>
         </CardContent>
       </Card>
@@ -164,11 +177,13 @@ export default function ReceiptDetail() {
                   <div className="flex-1">
                     <p className={`font-medium text-sm ${item.sku_id ? "cursor-pointer underline decoration-dotted" : ""}`} onClick={() => item.sku_id && openSKUDetail(item.sku_id)}>{item.normalized_name || item.raw_name}</p>
                     <p className="text-xs text-muted-foreground">
-                      Qty: {item.qty}{item.pack_size ? ` × ${item.pack_size}pk` : ""} · Unit: ${Number(item.unit_cost || 0).toFixed(2)}
+                      Qty: {item.qty}{item.pack_size ? ` × ${item.pack_size}pk` : ""} · Unit: ${(costs[item.id]?.cost_per_unit == null ? "—" : Number(costs[item.id].cost_per_unit).toFixed(2))}
                     </p>
+                    <p className="text-xs text-muted-foreground">{!item.pack_size ? "Pack size needed · " : ""}{item.pack_source !== "operator" || item.needs_review ? "Unverified · " : "Confirmed pack · "}{item.line_kind}</p>
                   </div>
                   <div className="text-right">
                     <p className="font-bold text-sm">${Number(item.line_total).toFixed(2)}</p>
+                    {costs[item.id]?.cost_total != null ? <p className="text-xs text-muted-foreground">${Number(costs[item.id].cost_total).toFixed(2)} incl. tax / savings</p> : null}
                     {item.is_personal && <Badge variant="secondary" className="text-xs">Personal</Badge>}
                   </div>
                 </div>

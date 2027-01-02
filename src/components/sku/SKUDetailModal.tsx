@@ -1,3 +1,5 @@
+import { allRows, getCostItems } from "@/lib/receipt-costs";
+import { costSummary, lineUnitCost } from "@/lib/receipt-math";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerDescription } from "@/components/ui/drawer";
@@ -20,12 +22,16 @@ interface PurchaseEntry {
   pack_size: number | null;
   unit_cost: number | null;
   line_total: number;
-  units: number;
+  units: number | null;
+  raw_total: number;
+  unverified: boolean;
   revenue: number | null;
   profit: number | null;
 }
 
 interface Summary {
+  last_cost: number | null;
+  unknown_lines: number;
   total_units: number;
   avg_cost_per_unit: number;
   total_revenue: number;
@@ -60,11 +66,7 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
 
     Promise.all([
       supabase.from("skus").select("*").eq("id", skuId).single(),
-      supabase
-        .from("receipt_items")
-        .select("id, qty, pack_size, unit_cost, line_total, receipts!inner(receipt_date, vendor, store_location)")
-        .eq("sku_id", skuId)
-        .order("created_at", { ascending: false }),
+      getCostItems().then(data => ({data: data.filter(i => i.sku_id === skuId && !i.is_personal), error: null})),
     ]).then(([skuRes, itemsRes]) => {
       const skuData = skuRes.data;
       setSku(skuData);
@@ -75,6 +77,11 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
         pack_size: number | null;
         unit_cost: number | null;
         line_total: number;
+        raw_total: number;
+        unverified: boolean;
+        cost_total: number | null;
+        units: number | null;
+        created_at: string;
         receipts: { receipt_date: string; vendor: string; store_location: string | null };
       }>;
 
@@ -85,16 +92,18 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
       let totalRevenue = 0;
 
       const entries: PurchaseEntry[] = raw.map((item) => {
-        const units = (item.qty || 1) * (item.pack_size || 1);
-        const revenue = sellPrice != null ? units * sellPrice : null;
+        const units = item.units;
+        const revenue = sellPrice != null && units != null ? units * sellPrice : null;
         const profit = revenue != null ? revenue - Number(item.line_total) : null;
 
-        totalUnits += units;
+        totalUnits += units ?? 0;
         totalCost += Number(item.line_total);
         if (revenue != null) totalRevenue += revenue;
 
         return {
           id: item.id,
+          raw_total: item.raw_total,
+          unverified: item.unverified,
           date: item.receipts.receipt_date,
           vendor: item.receipts.vendor,
           store_location: item.receipts.store_location,
@@ -110,15 +119,18 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
 
       entries.sort((a, b) => parseISO(b.date).getTime() - parseISO(a.date).getTime());
       setPurchases(entries);
+      const cost = costSummary(raw.map(i => ({cost_total:i.cost_total,units:i.units,receipt_date:i.receipts.receipt_date,created_at:i.created_at})));
       setSummary({
+        last_cost: cost.lastCost,
+        unknown_lines: cost.linesWithoutUnits,
         total_units: totalUnits,
-        avg_cost_per_unit: totalUnits > 0 ? totalCost / totalUnits : 0,
+        avg_cost_per_unit: cost.avgCost,
         total_revenue: totalRevenue,
         total_cost: totalCost,
         total_profit: totalRevenue - totalCost,
       });
       setLoading(false);
-    });
+    }).catch(() => { setLoading(false); toast({title:"Could not load complete product costs", variant:"destructive"}); });
   };
 
   useEffect(() => { loadData(); }, [skuId, open]);
@@ -127,7 +139,7 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
     setEditingId(p.id);
     setEditQty(String(p.qty));
     setEditPackSize(p.pack_size != null ? String(p.pack_size) : "");
-    setEditLineTotal(String(p.line_total));
+    setEditLineTotal(String(p.raw_total));
   };
 
   const handleSave = async () => {
@@ -136,12 +148,11 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
     const qty = parseInt(editQty) || 1;
     const pack_size = editPackSize ? parseInt(editPackSize) : null;
     const line_total = parseFloat(editLineTotal) || 0;
-    const divisor = qty * (pack_size || 1);
-    const unit_cost = divisor > 0 ? Math.round((line_total / divisor) * 100) / 100 : null;
+    const unit_cost = lineUnitCost(line_total, qty, pack_size);
 
     const { error } = await supabase
       .from("receipt_items")
-      .update({ qty, pack_size, line_total, unit_cost })
+      .update({ qty, pack_size, line_total, unit_cost, pack_source: pack_size ? "operator" : null, needs_review: !pack_size })
       .eq("id", editingId);
 
     setEditSaving(false);
@@ -282,7 +293,7 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
                                     </span>
                                   </p>
                                   <p className="text-xs text-muted-foreground">
-                                    {p.qty}× {p.pack_size ? `${p.pack_size}pk` : "1pk"} = {p.units} units
+                                    {p.pack_size ? `${p.qty} × ${p.pack_size}pk = ${p.units} units` : "Pack size needed"}{p.unverified ? " · Unverified" : ""}
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-2">
@@ -305,7 +316,7 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
 
                 {/* Profit Breakdown */}
                 <div>
-                  <h3 className="text-sm font-semibold mb-2">Profit Breakdown</h3>
+                  <h3 className="text-sm font-semibold mb-2">Potential margin if all sell</h3>
                   {purchases.length === 0 ? (
                     <p className="text-xs text-muted-foreground">No data.</p>
                   ) : sku?.sell_price == null ? (
@@ -320,7 +331,7 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
                                 {format(parseISO(p.date), "MMM d, yyyy")}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                Rev {p.revenue != null ? fmt(p.revenue) : "—"} · Cost {fmt(p.line_total)}
+                                Potential sales {p.revenue != null ? fmt(p.revenue) : "—"} · Cost {fmt(p.line_total)}
                               </p>
                             </div>
                             <p className={`text-sm font-bold ${
@@ -340,20 +351,23 @@ export default function SKUDetailModal({ skuId, open, onClose }: Props) {
                   <Card className="bg-primary/5 border-0">
                     <CardContent className="p-4 space-y-2">
                       <h3 className="text-sm font-semibold">Summary</h3>
+                      <p className="text-xs text-muted-foreground">Tax included; discounts deducted; deposits excluded. Averages use known pack sizes, which may still need verification.</p>
                       <div className="grid grid-cols-2 gap-y-2 text-sm">
                         <span className="text-muted-foreground">Total Units</span>
                         <span className="text-right font-medium">{summary.total_units.toLocaleString()}</span>
-                        <span className="text-muted-foreground">Avg Cost/Unit</span>
-                        <span className="text-right font-medium">{fmt(summary.avg_cost_per_unit)}</span>
-                        <span className="text-muted-foreground">Total Revenue</span>
+                        <span className="text-muted-foreground">Weighted Avg Cost/Unit</span>
+                        <span className="text-right font-medium">{summary.avg_cost_per_unit == null ? "Pack size needed" : fmt(summary.avg_cost_per_unit)}</span>
+                        <span className="text-muted-foreground">Last purchase cost/unit</span>
+                        <span className="text-right font-medium">{summary.last_cost == null ? "—" : fmt(summary.last_cost)}</span>
+                        <span className="text-muted-foreground">Potential sales</span>
                         <span className="text-right font-medium">{fmt(summary.total_revenue)}</span>
                         <span className="text-muted-foreground">Total Cost</span>
                         <span className="text-right font-medium">{fmt(summary.total_cost)}</span>
-                        <span className="text-muted-foreground">Total Profit</span>
+                        <span className="text-muted-foreground">If everything sells</span>
                         <span className={`text-right font-bold ${
                           summary.total_profit >= 0 ? "text-primary" : "text-destructive"
                         }`}>
-                          {summary.total_profit >= 0 ? "+" : ""}{fmt(summary.total_profit)}
+                          {summary.unknown_lines || sku?.sell_price == null ? "Incomplete" : `${summary.total_profit >= 0 ? "+" : ""}${fmt(summary.total_profit)}`}
                         </span>
                       </div>
                     </CardContent>

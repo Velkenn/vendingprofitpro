@@ -1,3 +1,4 @@
+import { allRows } from "@/lib/receipt-costs";
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
@@ -49,7 +50,7 @@ function parseCsvLine(line: string): string[] {
 }
 
 function downloadCsvTemplate() {
-  const csv = `Date,Store,Product Name,Units,Total Cost,Sell Price\n01/15/2025,Sam's Club,Monster Energy Zero Ultra 12pk,2,36.96,2.00`;
+  const csv = `Date,Store,Product Name,Units,Total Cost,Sell Price\n01/15/2025,Sam's Club,Monster Energy Zero Ultra 12pk,24,36.96,2.00`;
   const blob = new Blob([csv], { type: "text/csv" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -96,38 +97,17 @@ export default function Receipts() {
 
   const loadReceipts = useCallback(async () => {
     if (!user) return;
-    const { data } = await supabase
-      .from("receipts")
-      .select("*")
-      .order("receipt_date", { ascending: false });
-    const receiptList = data || [];
+    const receiptList = await allRows<Tables<"receipts">>((offset) => supabase.from("receipts").select("*")
+      .order("receipt_date", { ascending: false }).order("id").range(offset, offset + 999));
     setReceipts(receiptList);
 
     if (receiptList.length > 0) {
-      const receiptIds = receiptList.map(r => r.id);
-      const { data: items } = await supabase
-        .from("receipt_items")
-        .select("receipt_id, qty, pack_size, sku_id, is_personal, line_total, skus(sell_price)")
-        .in("receipt_id", receiptIds);
-
+      const estimates = await allRows((offset) => supabase.rpc("receipt_estimates").range(offset, offset + 999));
       const profitMap = new Map<string, number>();
-      if (items) {
-        const revenueMap = new Map<string, number>();
-        const costMap = new Map<string, number>();
-        for (const item of items) {
-          if (item.is_personal) continue;
-          const prevCost = costMap.get(item.receipt_id) || 0;
-          costMap.set(item.receipt_id, prevCost + Number(item.line_total || 0));
-          const sellPrice = (item.skus as any)?.sell_price;
-          if (sellPrice != null) {
-            const prev = revenueMap.get(item.receipt_id) || 0;
-            revenueMap.set(item.receipt_id, prev + Number(sellPrice) * (item.qty || 1) * ((item as any).pack_size || 1));
-          }
-        }
-        for (const r of receiptList) {
-          const revenue = revenueMap.get(r.id);
-          const cost = costMap.get(r.id);
-          if (revenue != null && cost != null) profitMap.set(r.id, revenue - cost);
+      for (const e of estimates) {
+        // Never show a partial total as if the whole receipt had been priced.
+        if (e.business_lines > 0 && e.priced_lines === e.business_lines && e.est_profit != null) {
+          profitMap.set(e.receipt_id, Number(e.est_profit));
         }
       }
       setReceiptProfits(profitMap);
@@ -136,7 +116,7 @@ export default function Receipts() {
 
   useEffect(() => {
     if (!user) return;
-    loadReceipts().then(() => setLoading(false));
+    loadReceipts().catch(() => { setErrorMsg("Could not load all receipt costs. Try again."); }).finally(() => setLoading(false));
   }, [user, loadReceipts]);
 
   const pollReceipt = useCallback((receiptId: string) => {
@@ -482,7 +462,7 @@ export default function Receipts() {
             <div className="space-y-3">
               {months.map(([monthKey, monthReceipts], idx) => {
                 const monthLabel = format(parseISO(monthKey + "-01"), "MMMM yyyy");
-                const monthTotal = monthReceipts.reduce((s, r) => s + Number(r.total || 0), 0);
+                const monthTotal = monthReceipts.every(r => r.total != null) ? monthReceipts.reduce((s, r) => s + Number(r.total), 0) : null;
 
                 return (
                   <Collapsible key={monthKey} defaultOpen={idx === 0}>
@@ -492,7 +472,7 @@ export default function Receipts() {
                         <span className="font-semibold text-sm">{monthLabel}</span>
                         <Badge variant="secondary" className="text-xs">{monthReceipts.length}</Badge>
                       </div>
-                      <span className="text-sm font-semibold text-muted-foreground">${monthTotal.toFixed(2)}</span>
+                      <span className="text-sm font-semibold text-muted-foreground">{monthTotal == null ? "Total incomplete" : `$${monthTotal.toFixed(2)} paid at store`}</span>
                     </CollapsibleTrigger>
                     <CollapsibleContent>
                       <div className="space-y-2 mt-2">
@@ -514,10 +494,10 @@ export default function Receipts() {
                                   </p>
                                 </div>
                                 <div className="text-right flex flex-col items-end gap-1">
-                                  <p className="font-bold">${Number(r.total || 0).toFixed(2)}</p>
+                                  <p className="font-bold">${(r.total == null ? "—" : Number(r.total).toFixed(2))}</p>
                                   {receiptProfits.has(r.id) && (
                                     <p className={`text-xs font-semibold ${receiptProfits.get(r.id)! >= 0 ? "text-primary" : "text-destructive"}`}>
-                                      Est. Profit {receiptProfits.get(r.id)! >= 0 ? "+" : ""}${receiptProfits.get(r.id)!.toFixed(2)}
+                                      If all sell {receiptProfits.get(r.id)! >= 0 ? "+" : ""}${receiptProfits.get(r.id)!.toFixed(2)}
                                     </p>
                                   )}
                                   <Badge variant="secondary" className={`text-xs gap-1 ${status.badgeClass}`}>

@@ -1,3 +1,4 @@
+import { costSummary } from "../_shared/receipt-math.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -66,12 +67,11 @@ async function fetchAllRows(_table: string, query: any) {
   let offset = 0;
   const pageSize = 1000;
   while (true) {
-    const { data, error } = await query.range(offset, offset + pageSize - 1);
+    const { data, error } = await query.order("id").range(offset, offset + pageSize - 1);
     if (error) throw error;
     if (!data || data.length === 0) break;
     allRows.push(...data);
-    if (data.length < pageSize) break;
-    offset += pageSize;
+    offset += data.length;
   }
   return allRows;
 }
@@ -231,14 +231,14 @@ async function fetchSelectiveContext(supabase: any, userId: string, intent: Inte
       for (let i = 0; i < receiptIds.length; i += batchSize) {
         const batch = receiptIds.slice(i, i + batchSize);
         const items = await fetchAllRows("receipt_items",
-          supabase.from("receipt_items")
-            .select("receipt_id, raw_name, qty, pack_size, line_total, unit_cost, is_personal, sku_id")
+          supabase.from("receipt_item_costs")
+            .select("*")
             .eq("user_id", userId)
             .in("receipt_id", batch)
         );
         allItems.push(...items);
       }
-      ctx.items = allItems;
+      ctx.items = allItems.filter(i=>i.line_kind === "product").map(i=>({...i,line_total:Number(i.cost_total),unit_cost:i.cost_per_unit}));
     } else {
       ctx.items = [];
     }
@@ -412,7 +412,7 @@ async function computeRestockWarnings(supabase: any, userId: string, skus: any[]
 
     skuItems[item.sku_id].dates.push(receipt.date);
 
-    const units = (item.qty || 1) * (item.pack_size || 1);
+    const units = item.units ?? null;
     const unitCost = units > 0 ? Number(item.line_total) / units : 0;
     skuItems[item.sku_id].storeHistory.push({
       vendor: receipt.vendor,
@@ -509,6 +509,8 @@ function buildSystemPrompt(ctx: any, anomalyText: string, restockText: string): 
 
   sections.push(`You are Chip, a friendly and knowledgeable AI assistant for VendingTrackr — a vending machine business management app. You have deep expertise in the vending industry including typical profit margins (30-50%), restocking patterns, seasonal trends, and what good vs bad performance looks like.
 
+Costs include proportional sales tax and printed discounts; deposits are excluded. Pack sizes may be unverified: never present unknown units as 1, never call potential margins realized profit. Primary cost is weighted average, last purchase cost is separate. Sales totals are entered manually.
+
 Data shown is from the last 90 days for purchases and 6 months for machine revenue. If the user asks about older data, let them know you only have recent data available.`);
 
   // SKUs
@@ -532,8 +534,9 @@ Data shown is from the last 90 days for purchases and 6 months for machine reven
         const sku = ctx.skus.find((s: any) => s.id === item.sku_id);
         skuCosts[item.sku_id] = { totalCost: 0, totalUnits: 0, name: sku?.sku_name ?? item.raw_name };
       }
-      skuCosts[item.sku_id].totalCost += Number(item.line_total) || 0;
-      skuCosts[item.sku_id].totalUnits += (item.qty || 1) * (item.pack_size || 1);
+      if (item.units == null) continue;
+      skuCosts[item.sku_id].totalCost += Number(item.cost_total ?? item.line_total) || 0;
+      skuCosts[item.sku_id].totalUnits += Number(item.units);
     }
 
     const skuProfitLines = Object.entries(skuCosts).map(([skuId, data]) => {
@@ -541,15 +544,16 @@ Data shown is from the last 90 days for purchases and 6 months for machine reven
       const sellPrice = sku?.sell_price ? Number(sku.sell_price) : null;
       const avgCostPerUnit = data.totalUnits > 0 ? data.totalCost / data.totalUnits : null;
       const profitPerUnit = sellPrice && avgCostPerUnit ? (sellPrice - avgCostPerUnit).toFixed(2) : "?";
-      return `- ${data.name}: ${data.totalUnits} units bought, avg cost/unit $${avgCostPerUnit?.toFixed(2) ?? "?"}, sell $${sellPrice ?? "?"}, profit/unit $${profitPerUnit}`;
+      const costs = costSummary(ctx.items.filter((i:any)=>i.sku_id===skuId && !i.is_personal).map((i:any)=>({cost_total:i.cost_total,units:i.units,receipt_date:i.receipt_date,created_at:i.created_at})));
+      return `- ${data.name}: last purchase cost/unit $${costs.lastCost?.toFixed(2) ?? "?"}; ${costs.linesWithoutUnits} lines missing packs; ${data.totalUnits} units bought, avg cost/unit $${avgCostPerUnit?.toFixed(2) ?? "?"}, sell $${sellPrice ?? "?"}, profit/unit $${profitPerUnit}`;
     }).join("\n");
 
     if (skuProfitLines) sections.push(`## SKU Profit Analysis\n${skuProfitLines}`);
 
     const purchaseDetail = ctx.items.map((item: any) => {
       const date = receiptDateMap[item.receipt_id] ?? "?";
-      const units = (item.qty || 1) * (item.pack_size || 1);
-      return `- ${date} | ${item.raw_name} | qty: ${item.qty}, pack: ${item.pack_size ?? 1}, units: ${units}, cost: $${item.line_total}, personal: ${item.is_personal}`;
+      const units = item.units ?? null;
+      return `- ${date} | ${item.raw_name} | qty: ${item.qty}, pack: ${item.pack_size ?? "unknown"}, units: ${units ?? "unknown"}, cost: $${item.line_total}, personal: ${item.is_personal}`;
     }).join("\n");
     sections.push(`## Purchase Detail (${ctx.items.length} line items)\n${purchaseDetail}`);
   }
@@ -720,6 +724,9 @@ serve(async (req) => {
       // --- Receipt summary mode: skip normal data fetching ---
       aiConfig = await getAIConfig(supabase, user.id);
 
+      const trip = await fetchAllRows("receipt_item_costs", supabase.from("receipt_item_costs").select("*").eq("receipt_id",receipt_context.receipt_id).eq("user_id",user.id));
+      receipt_context.items = trip.filter((i:any)=>i.line_kind==="product" && !i.is_personal).map((i:any)=>({...i,name:i.normalized_name||i.raw_name,line_total:i.cost_total,unit_cost:i.cost_per_unit}));
+
       // Fetch previous purchases for price comparison
       const skuIds = (receipt_context.items || [])
         .filter((i: any) => i.sku_id)
@@ -728,8 +735,8 @@ serve(async (req) => {
       let priceComparisons = "";
       if (skuIds.length > 0) {
         const { data: prevItems } = await supabase
-          .from("receipt_items")
-          .select("sku_id, unit_cost, receipt_id, receipts!inner(receipt_date, store_location, vendor)")
+          .from("receipt_item_costs")
+          .select("sku_id, cost_per_unit, receipt_id, receipt_date, store_location, vendor")
           .eq("user_id", user.id)
           .in("sku_id", skuIds)
           .neq("receipt_id", receipt_context.receipt_id)
@@ -739,12 +746,13 @@ serve(async (req) => {
         if (prevItems && prevItems.length > 0) {
           const skuPrev: Record<string, { store: string; unit_cost: number; date: string }[]> = {};
           for (const pi of prevItems) {
-            if (!pi.unit_cost || !pi.receipts) continue;
-            const r = pi.receipts as any;
+            if (pi.cost_per_unit == null) continue;
+            const r = pi;
+            const unit_cost = pi.cost_per_unit;
             if (!skuPrev[pi.sku_id]) skuPrev[pi.sku_id] = [];
             skuPrev[pi.sku_id].push({
               store: `${r.vendor} - ${r.store_location || "?"}`,
-              unit_cost: Number(pi.unit_cost),
+              unit_cost: Number(unit_cost),
               date: r.receipt_date,
             });
           }
@@ -776,16 +784,16 @@ serve(async (req) => {
 
       // Build items detail
       const itemLines = (receipt_context.items || []).map((i: any) => {
-        const units = (i.qty || 1) * (i.pack_size || 1);
-        const profit = i.sell_price && i.unit_cost
+        const units = i.units ?? null;
+        const profit = i.sell_price != null && units != null
           ? ((i.sell_price * units) - i.line_total).toFixed(2)
           : "?";
-        return `- ${i.name}: qty ${i.qty}, pack ${i.pack_size || 1}, ${units} units, cost $${Number(i.line_total).toFixed(2)}, unit cost $${i.unit_cost?.toFixed(2) ?? "?"}, sell $${i.sell_price ?? "?"}, est profit $${profit}`;
+        return `- ${i.name}: qty ${i.qty}, pack ${i.pack_size ?? "unknown"}, ${units ?? "unknown"} units, cost $${Number(i.line_total).toFixed(2)}, unit cost $${i.unit_cost?.toFixed(2) ?? "?"}, sell $${i.sell_price ?? "?"}, est profit $${profit}`;
       }).join("\n");
 
       const totalProfit = (receipt_context.items || []).reduce((sum: number, i: any) => {
-        if (!i.sell_price || !i.unit_cost) return sum;
-        const units = (i.qty || 1) * (i.pack_size || 1);
+        if (i.sell_price == null || i.units == null) return sum;
+        const units = i.units ?? null;
         return sum + (i.sell_price * units - Number(i.line_total));
       }, 0);
 

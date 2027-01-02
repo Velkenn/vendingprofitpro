@@ -20,7 +20,7 @@ const statusMap: Record<ParseStatus, StatusConfig> = {
     animate: true,
   },
   PARSED: {
-    label: "Complete",
+    label: "Read — check items",
     icon: CheckCircle,
     colorClass: "text-primary",
     badgeClass: "bg-primary/10 text-primary",

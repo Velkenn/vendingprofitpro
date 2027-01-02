@@ -1,3 +1,6 @@
+import { readAll } from "../_shared/rows.ts";
+import type {} from "../_shared/ai-gateway/models.d.ts";
+import { generateChatCompletion, GatewayError, type GeminiChatFields, type GeminiChatMessage } from "npm:@lovable.dev/ai-gateway@0.4.1";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { getDocument } from "https://esm.sh/pdfjs-serverless@0.3.2";
@@ -138,7 +141,7 @@ function buildAIErrorResponse(provider: string, message: string, fallbackMessage
 }
 
 const EXTRACT_TOOL = {
-  type: "function",
+  type: "function" as const,
   function: {
     name: "extract_receipt",
     description: "Extract structured data from a receipt",
@@ -153,6 +156,7 @@ const EXTRACT_TOOL = {
         item_count: { type: "integer" },
         subtotal: { type: "number" },
         tax: { type: "number" },
+        discount_total: { type: "number", description: "Printed receipt-wide savings not already subtracted from items and not represented by discount lines; otherwise 0" },
         total: { type: "number" },
         items: {
           type: "array",
@@ -240,12 +244,14 @@ LINE KINDS (line_kind):
 - "refund" for a returned item, with a negative line_total.
 Payment lines (cards, cash, Sam's Cash, gift cards) are not lines at all.
 
+Receipt-wide savings: discount_total is ONLY a savings amount explicitly printed on the receipt, not already subtracted from product lines and not already listed as a discount line. Never infer savings from a gap between totals.
+
 TOTALS: subtotal, tax and total exactly as printed. Do not compute them. If one is not printed, leave it out.
 
 For normalized names, use format: {Brand/Product} – {Flavor/Variant}`;
 
 const NORMALIZE_TOOL = {
-  type: "function",
+  type: "function" as const,
   function: {
     name: "normalize_names",
     description: "Return normalized product names for a batch of raw receipt item names",
@@ -430,26 +436,17 @@ async function callBuiltInAI(
   apiKey: string,
   model: string,
   system: string,
-  content: unknown,
-  tool: { function: { name: string } },
+  content: NonNullable<Extract<GeminiChatMessage, {role:"user"}>["content"]>,
+  tool: Extract<NonNullable<GeminiChatFields["tools"]>[number], { type: "function" }>,
   maxTokens: number,
 ): Promise<{ result: any; usage?: TokenUsage }> {
-  const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxTokens,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content },
-      ],
-      tools: [tool],
-      tool_choice: { type: "function", function: { name: tool.function.name } },
-    }),
+  if (model !== READ_MODEL && model !== NAME_MODEL) throw new Error("Unsupported built-in receipt model");
+  const data = await generateChatCompletion({
+    model,
+    max_tokens: maxTokens,
+    messages: [{role:"system",content:system},{role:"user",content}],
+    tools:[tool], tool_choice:{type:"function",function:{name:tool.function.name}},
   });
-  if (!res.ok) throw new Error(`AI_ERROR:${res.status}:${await res.text()}`);
-  const data = await res.json();
   const toolCall = data.choices?.[0]?.message?.tool_calls?.[0];
   if (!toolCall) throw new Error("AI did not return structured data");
   const u = data.usage;
@@ -771,7 +768,7 @@ const num = (v: unknown): number | null => {
 };
 const count = (v: unknown): number | null => {
   const n = num(v);
-  return n !== null && n >= 0.5 ? Math.round(n) : null;
+  return n !== null && n > 0 && Number.isInteger(n) ? n : null;
 };
 
 // ─── MAIN HANDLER ─────────────────────────────────────────────────
@@ -818,7 +815,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
 
     const { data: ownedReceipt } = await supabase
       .from("receipts")
-      .select("id, user_id")
+      .select("id, user_id, pdf_url, parse_status")
       .eq("id", receipt_id)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -828,6 +825,9 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
+
+    if (ownedReceipt.pdf_url !== file_path) return json({ error: "That file does not belong to this receipt." }, 403);
+    if (ownedReceipt.parse_status !== "PENDING") return json({ error: "This receipt has already been read. Review its items instead of uploading it again." }, 409);
 
     // Files must live under the caller's own storage folder
     if (!file_path.startsWith(`${user.id}/`) || file_path.split("/").includes("..")) {
@@ -844,6 +844,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       return json({ error: "Receipt reading is down right now. Try again in a few minutes.", code: "ai_down" }, 503);
     }
     if (!turn.ok) {
+      if (turn.code === "already_read") return json({ error: "This receipt is already being read or has been read." }, 409);
       // Take the unread upload back out, so it doesn't sit in the list as a failed receipt.
       const { data: removed } = await supabase.from("receipts").delete()
         .eq("id", receipt_id).eq("user_id", user.id).eq("parse_status", "PENDING").select("id");
@@ -874,6 +875,16 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
 
     const arrayBuffer = await fileData.arrayBuffer();
     const bytes = new Uint8Array(arrayBuffer);
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const fileHash = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    const { error: hashError } = await supabase.from("receipts").update({ file_hash: fileHash }).eq("id", receipt_id);
+    if (hashError) {
+      if (hashError.code === "23505") {
+        await failReceipt();
+        return json({ error: "This exact file was already uploaded. No items were added; this read did not count.", code: "duplicate" }, 409);
+      }
+      throw hashError;
+    }
     if (bytes.length > MAX_FILE_BYTES) {
       await failReceipt();
       return json({ error: "That file is over 12 MB. Take a new photo or send a smaller one. This one didn’t count.", code: "too_big" }, 413);
@@ -908,6 +919,8 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       aiConfig.model = slashIdx !== -1 ? model_override.slice(slashIdx + 1) : model_override;
     }
     let parsed: any = null;
+    let readMethod: "ai" | "fallback" = "ai";
+    let inputCutOff = false;
 
     if (imageFile) {
       // IMAGE PATH: requires AI provider with vision capabilities
@@ -937,7 +950,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         const outputEstimate = JSON.stringify(parsed).length;
         await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, bytes.length, outputEstimate, readUsage);
       } catch (aiErr: any) {
-        const msg = aiErr instanceof Error ? aiErr.message : String(aiErr);
+        const msg = aiErr instanceof GatewayError ? `AI_ERROR:${aiErr.httpStatus}:${aiErr.message}` : aiErr instanceof Error ? aiErr.message : String(aiErr);
         console.error("AI vision error:", msg);
         await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
         return buildAIErrorResponse(aiConfig.provider, msg, "Image parsing failed");
@@ -957,6 +970,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         });
       }
 
+      inputCutOff = rawText.length > 60000;
       console.log("Phase 2: Parsing extracted text...");
       if (aiConfig) {
         console.log(`Using AI (${aiConfig.provider}/${aiConfig.model}) as primary parser...`);
@@ -977,7 +991,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
           const outputEstimate = JSON.stringify(parsed).length;
           await logUsage(supabase, receiptForAI.user_id, "receipt_parse", aiConfig.model, rawText.length + SYSTEM_PROMPT.length, outputEstimate, readUsage);
         } catch (aiErr: any) {
-          const msg = aiErr instanceof Error ? aiErr.message : String(aiErr);
+          const msg = aiErr instanceof GatewayError ? `AI_ERROR:${aiErr.httpStatus}:${aiErr.message}` : aiErr instanceof Error ? aiErr.message : String(aiErr);
           console.error("AI error:", msg);
 
           if (isRetryableAIError(msg) || aiConfig.provider === "lovable") {
@@ -985,6 +999,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
             const fallbackParsed = parseReceiptText(rawText);
             if (fallbackParsed && fallbackParsed.items.length > 0) {
               parsed = fallbackParsed;
+              readMethod = "fallback";
               console.log(`Regex fallback succeeded: ${parsed.items.length} items`);
             } else {
               await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", receipt_id);
@@ -998,6 +1013,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       } else {
         console.log("No AI provider configured, falling back to regex parser...");
         parsed = parseReceiptText(rawText);
+        readMethod = "fallback";
         if (parsed && parsed.items.length > 0) {
           console.log(`Regex parser found ${parsed.items.length} items`);
         } else {
@@ -1019,17 +1035,17 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         pack_size: count(item.pack_size),
         line_total: num(item.line_total),
         unit_cost: num(item.unit_cost),
+        line_kind: lineKindOf(item.line_kind, num(item.line_total)!),
+        invalid_quantity: item.qty != null && count(item.qty) == null,
+        invalid_pack: item.pack_size != null && count(item.pack_size) == null,
       }));
     if (extractedItems.length === 0) {
       await failReceipt();
       return json({ error: "I couldn’t find any items on that. Try a flatter, brighter photo with the whole receipt in it. This one didn’t count.", code: "unreadable" }, 422);
     }
-    const headerCount = count(parsed.item_count) ?? extractedItems.length;
-    const totalQty = extractedItems.reduce((sum: number, item: any) => sum + (item.qty || 1), 0);
-    console.log(`${extractedItems.length} line items, total qty ${totalQty} (header says ${headerCount})`);
-
-    const parseStatus = (extractedItems.length >= headerCount || totalQty >= headerCount) ? "PARSED" : "PARTIAL_PARSE";
-    console.log(`Final status: ${parseStatus}`);
+    const headerCount = count(parsed.item_count);
+    // A count alone cannot prove a receipt is complete. Final checks run after building its items.
+    let parseStatus = "PARTIAL_PARSE";
 
     // Map vendor string to enum value, store original in store_location if needed
     const vendorLower = (parsed.vendor || "").toLowerCase();
@@ -1060,26 +1076,22 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
       ...(isDate(parsed.receipt_date) ? { receipt_date: parsed.receipt_date } : {}),
       receipt_identifier: parsed.receipt_identifier || null,
       store_location: storeLocation,
-      item_count: headerCount,
+      item_count: headerCount ?? extractedItems.length,
+      read_method: readMethod,
+      raw_result: parsed,
       subtotal: num(parsed.subtotal),
       tax: num(parsed.tax),
+      discount_total: num(parsed.discount_total),
       total: num(parsed.total),
     }).eq("id", receipt_id);
     if (headerError) throw new Error(`Saving the receipt failed: ${headerError.message}`);
 
     // Match items against SKU aliases and previously reviewed items
-    const { data: aliases } = await supabase
-      .from("sku_aliases")
-      .select("*, skus!inner(user_id)")
-      .eq("skus.user_id", receiptData.user_id);
+    const aliases = await readAll<any>((offset) => supabase.from("sku_aliases").select("*, skus!inner(user_id)").eq("skus.user_id",receiptData.user_id).order("id").range(offset,offset+999));
 
-    const { data: reviewedItems } = await supabase
-      .from("receipt_items")
-      .select("raw_name, sku_id, is_personal, pack_size")
-      .eq("user_id", receiptData.user_id)
-      .eq("needs_review", false)
-      .not("sku_id", "is", null)
-      .order("created_at", { ascending: false });
+    const reviewedItems = await readAll<any>((offset) => supabase.from("receipt_items")
+      .select("raw_name,sku_id,is_personal,pack_size,pack_source").eq("user_id",receiptData.user_id)
+      .eq("needs_review",false).not("sku_id","is",null).order("created_at",{ascending:false}).order("id").range(offset,offset+999));
 
     const reviewedMap = new Map<string, { sku_id: string; is_personal: boolean; pack_size: number | null }>();
     const skuPackSizeMap = new Map<string, number>();
@@ -1090,7 +1102,7 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
           reviewedMap.set(key, { sku_id: ri.sku_id!, is_personal: ri.is_personal, pack_size: ri.pack_size });
         }
         // Remember the most recent non-null pack size per SKU (rows ordered newest first)
-        if (ri.sku_id && ri.pack_size && !skuPackSizeMap.has(ri.sku_id)) {
+        if (ri.sku_id && ri.pack_size && ri.pack_source === "operator" && !skuPackSizeMap.has(ri.sku_id)) {
           skuPackSizeMap.set(ri.sku_id, ri.pack_size);
         }
       }
@@ -1099,10 +1111,8 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
 
     if (extractedItems.length > 0) {
       // Fetch existing SKUs for this user FIRST (needed for normalization)
-      const { data: existingSkus } = await supabase
-        .from("skus")
-        .select("id, sku_name")
-        .eq("user_id", receiptData.user_id);
+      const existingSkus = await readAll<any>((offset) => supabase.from("skus").select("id,sku_name")
+        .eq("user_id",receiptData.user_id).order("id").range(offset,offset+999));
 
       const skuByName = new Map<string, string>();
       const existingSkuNames: string[] = [];
@@ -1147,14 +1157,16 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         let matchedIsPersonal = false;
         let needsReview = true;
         let aliasPackOverride = false;
+        let fuzzyMatched = false;
+        const isProduct = item.line_kind === "product";
 
         // 1. Check aliases
         if (aliases) {
           for (const alias of aliases) {
-            if (alias.vendor === parsed.vendor) {
+            if (isProduct && alias.vendor === vendorEnum) {
               const pattern = alias.raw_name_pattern.toLowerCase();
               const rawName = item.raw_name.toLowerCase();
-              if (rawName.includes(pattern) || pattern.includes(rawName)) {
+              if (rawName === pattern) {
                 matchedSkuId = alias.sku_id;
                 if (alias.pack_size_override) {
                   matchedPackSize = alias.pack_size_override;
@@ -1169,12 +1181,11 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
 
 
         // 2. Check previously reviewed items
-        if (needsReview) {
+        if (isProduct && needsReview) {
           const prev = reviewedMap.get(item.raw_name.toLowerCase());
           if (prev) {
             matchedSkuId = prev.sku_id;
             matchedIsPersonal = prev.is_personal;
-            if (prev.pack_size) matchedPackSize = prev.pack_size;
             needsReview = false;
           }
         }
@@ -1182,15 +1193,16 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
         // 3. Get normalized name and try to match existing SKU
         const normalizedName = normalizedMap.get(item.raw_name.toLowerCase()) || item.normalized_name || null;
 
-        if (needsReview && normalizedName) {
+        if (isProduct && needsReview && normalizedName) {
           // Exact match first
           let existingSkuId = skuByName.get(normalizedName.toLowerCase());
           
           // Fuzzy match fallback
           if (!existingSkuId && existingSkus) {
             for (const sku of existingSkus) {
-              if (fuzzyMatchSku(normalizedName, sku.sku_name)) {
+              if (matchNames(normalizedName, sku.sku_name) !== "none") {
                 existingSkuId = sku.id;
+                fuzzyMatched = matchNames(normalizedName, sku.sku_name) === "close";
                 console.log(`Fuzzy matched "${normalizedName}" → "${sku.sku_name}"`);
                 break;
               }
@@ -1212,23 +1224,16 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
           }
         }
 
-        // 4. Remembered pack size for this SKU always beats a fresh guess
-        // (but never overrides an explicit alias pack_size_override)
-        let finalUnitCost = item.unit_cost ?? null;
-        if (matchedSkuId && !aliasPackOverride) {
-          const remembered = skuPackSizeMap.get(matchedSkuId);
-          if (remembered && remembered !== matchedPackSize) {
-            console.log(
-              `Pack size memory: "${item.raw_name}" guessed=${matchedPackSize ?? "none"} remembered=${remembered}`
-            );
-            matchedPackSize = remembered;
-            const qty = item.qty || 1;
-            const divisor = qty * remembered;
-            if (divisor > 0 && typeof item.line_total === "number") {
-              finalUnitCost = Math.round((item.line_total / divisor) * 100) / 100;
-            }
-          }
-        }
+        // Confirmed memory is a suggestion, not permission to overwrite this receipt.
+        const pack = choosePackSize({
+          fromReceipt: item.pack_size ?? packSizeFromName(item.raw_name),
+          remembered: matchedSkuId ? skuPackSizeMap.get(matchedSkuId) ?? null : null,
+          alias: aliasPackOverride ? matchedPackSize : null,
+        });
+        matchedPackSize = isProduct ? pack.packSize : null;
+        if (pack.conflict) console.log(`Pack conflict: "${item.raw_name}" receipt=${pack.packSize}; keeping receipt and requesting review`);
+        needsReview = isProduct ? (needsReview || item.invalid_quantity || item.invalid_pack || pack.needsReview || fuzzyMatched || (pack.source !== "operator" && pack.source !== "alias")) : false;
+        const finalUnitCost = isProduct ? lineUnitCost(item.line_total, item.qty, matchedPackSize) : null;
 
         itemsToInsert.push({
           receipt_id,
@@ -1239,7 +1244,9 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
           qty: item.qty || 1,
           pack_size: matchedPackSize,
           pack_size_uom: item.pack_size_uom || null,
-          unit_cost: finalUnitCost || null,
+          unit_cost: finalUnitCost,
+          pack_source: isProduct ? pack.source : null,
+          line_kind: item.line_kind,
 
           line_total: item.line_total,
           is_personal: matchedIsPersonal,
@@ -1267,19 +1274,42 @@ async function readReceipt(req: Request, onStarted: (settle: (ok: boolean) => Pr
               const skuId = newSkuMap.get(item.normalized_name.toLowerCase());
               if (skuId) {
                 item.sku_id = skuId;
-                item.needs_review = false;
+                item.needs_review = true;
               }
             }
           }
         }
       }
 
+      const { data: duplicate } = await supabase.from("receipts").select("id")
+        .eq("user_id", user.id).eq("vendor", vendorEnum)
+        .eq("receipt_date", isDate(parsed.receipt_date) ? parsed.receipt_date : "1900-01-01")
+        .eq("total", num(parsed.total) ?? -1).neq("id", receipt_id)
+        .in("parse_status", ["PARSED", "PARTIAL_PARSE"]).limit(1);
+      if (duplicate?.length) {
+        await failReceipt();
+        return json({ error: "This looks like a receipt you already uploaded. Check your receipts list; no items were added and this read did not count.", code: "duplicate" }, 409);
+      }
+      const checked = checkReceipt({
+        lines: extractedItems.map((i: any) => ({ kind: i.line_kind, line_total: i.line_total, qty: i.qty })),
+        subtotal: num(parsed.subtotal), discountTotal: num(parsed.discount_total), tax: num(parsed.tax), total: num(parsed.total),
+        headerCount, readMethod, cutOff: inputCutOff || !!parsed.__cut_off,
+        dateFound: isDate(parsed.receipt_date), duplicate: false,
+        invalidLines: parsed.items.length !== extractedItems.length || extractedItems.some((i:any)=>i.invalid_quantity || i.invalid_pack),
+        linesToCheck: itemsToInsert.filter((i: any) => i.needs_review).length,
+      });
+      parseStatus = checked.ok ? "PARSED" : "PARTIAL_PARSE";
+      const { error: checkError } = await supabase.from("receipts").update({
+        items_gap: checked.itemsGap, check_reasons: checked.reasons,
+      }).eq("id", receipt_id);
+      if (checkError) throw checkError;
       const { error: itemsError } = await supabase.from("receipt_items").insert(itemsToInsert);
       if (itemsError) throw new Error(`Saving the items failed: ${itemsError.message}`);
     }
 
     // Marked finished last, because the app shows the receipt as soon as this changes.
-    await supabase.from("receipts").update({ parse_status: parseStatus }).eq("id", receipt_id);
+    const { error: finishError } = await supabase.from("receipts").update({ parse_status: parseStatus }).eq("id", receipt_id);
+    if (finishError) throw finishError;
 
     return new Response(JSON.stringify({ success: true, parse_status: parseStatus }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },

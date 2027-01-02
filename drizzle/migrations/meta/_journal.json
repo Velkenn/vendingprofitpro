@@ -36,6 +36,41 @@
       "when": 1798848542777,
       "tag": "0004_receipt_checks_and_item_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798848826957,
+      "tag": "0005_receipt_discount_and_retry_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798848923278,
+      "tag": "0006_receipt_cost_summary",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798849129335,
+      "tag": "0007_receipt_cost_refund_accuracy",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798849171112,
+      "tag": "0008_receipt_refund_totals_and_failed_retry",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798849401370,
+      "tag": "0009_receipt_cost_view_private_access",
+      "breakpoints": true
     }
   ]
 }

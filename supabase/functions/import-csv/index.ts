@@ -1,3 +1,4 @@
+import { matchNames } from "../_shared/receipt-math.ts";
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -339,7 +340,8 @@ serve(async (req) => {
       const parsedDate = parseDate(r.date);
       if (!parsedDate) { skipped.push({ row: rowNum, reason: `Cannot parse date: "${r.date}"` }); continue; }
 
-      const units = parseFloat(r.units) || 1;
+      const units = Number(r.units);
+      if (!Number.isInteger(units) || units <= 0) { skipped.push({ row: rowNum, reason: "Units must be a positive whole number of sellable singles" }); continue; }
       const sellPrice = r.sell_price ? parseFloat(r.sell_price) : null;
 
       validRows.push({
@@ -431,13 +433,17 @@ serve(async (req) => {
       const vendor = storeLower.includes("sam") ? "sams" : storeLower.includes("walmart") ? "walmart" : "other";
       const totalCost = groupRows.reduce((s, r) => s + r.total_cost, 0);
 
+      const canonical = JSON.stringify(groupRows.map(r => [r.date,r.store,r.product_name,r.units,r.total_cost,r.sell_price]).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))));
+      const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical));
+      const fileHash = Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
       // Create receipt
       const { data: newReceipt, error: receiptErr } = await supabase.from("receipts").insert({
         user_id: userId,
+        file_hash: fileHash,
         vendor,
         receipt_date: first.date,
         receipt_type: "csv_import",
-        parse_status: "PARSED",
+        parse_status: "PENDING",
         store_location: first.store,
         item_count: groupRows.length,
         total: totalCost,
@@ -445,7 +451,7 @@ serve(async (req) => {
 
       if (receiptErr || !newReceipt) {
         console.error("Failed to create receipt:", receiptErr);
-        for (const r of groupRows) skipped.push({ row: r.rowNum, reason: "Database error creating receipt" });
+        for (const r of groupRows) skipped.push({ row: r.rowNum, reason: receiptErr?.code === "23505" ? "This exact CSV receipt was already imported" : "Database error creating receipt" });
         continue;
       }
 
@@ -466,7 +472,7 @@ serve(async (req) => {
           for (const alias of aliases) {
             const pattern = alias.raw_name_pattern.toLowerCase();
             const rawLower = row.product_name.toLowerCase();
-            if (rawLower.includes(pattern) || pattern.includes(rawLower)) {
+            if (rawLower === pattern) {
               matchedSkuId = alias.sku_id;
               if (alias.pack_size_override) {
                 matchedPackSize = alias.pack_size_override;
@@ -493,11 +499,13 @@ serve(async (req) => {
         const normalizedName = normalizedMap.get(row.product_name.toLowerCase()) || row.product_name;
 
         if (needsReview) {
+          let closeMatch = false;
           let existingSkuId = skuByName.get(normalizedName.toLowerCase());
           if (!existingSkuId && existingSkus) {
             for (const sku of existingSkus) {
-              if (fuzzyMatchSku(normalizedName, sku.sku_name)) {
+              if (matchNames(normalizedName, sku.sku_name) !== "none") {
                 existingSkuId = sku.id;
+                closeMatch = matchNames(normalizedName, sku.sku_name) === "close";
                 break;
               }
             }
@@ -505,7 +513,7 @@ serve(async (req) => {
 
           if (existingSkuId) {
             matchedSkuId = existingSkuId;
-            needsReview = false;
+            needsReview = closeMatch;
           } else {
             // Create new SKU
             const { data: newSku } = await supabase.from("skus").insert({
@@ -534,17 +542,8 @@ serve(async (req) => {
           }
         }
 
-        // 4. Remembered pack size for this SKU beats a fresh guess (alias override wins)
-        let finalUnitCost = Math.round(unitCost * 100) / 100;
-        if (matchedSkuId && !aliasPackOverride) {
-          const remembered = skuPackSizeMap.get(matchedSkuId);
-          if (remembered && remembered !== matchedPackSize) {
-            console.log(`Pack size memory: "${row.product_name}" guessed=${matchedPackSize ?? "none"} remembered=${remembered}`);
-            matchedPackSize = remembered;
-            const divisor = row.units * remembered;
-            if (divisor > 0) finalUnitCost = Math.round((row.total_cost / divisor) * 100) / 100;
-          }
-        }
+        // CSV Units means sellable singles already: pack size is 1, never a remembered box size.
+        const finalUnitCost = Math.round(unitCost * 100) / 100;
 
         itemsToInsert.push({
           receipt_id: newReceipt.id,
@@ -553,6 +552,9 @@ serve(async (req) => {
           raw_name: row.product_name,
           normalized_name: normalizedName,
           qty: row.units,
+          pack_size: 1,
+          pack_source: "operator",
+          line_kind: "product",
           unit_cost: finalUnitCost,
           line_total: row.total_cost,
           is_personal: matchedIsPersonal,
@@ -562,7 +564,12 @@ serve(async (req) => {
 
 
       if (itemsToInsert.length > 0) {
-        await supabase.from("receipt_items").insert(itemsToInsert);
+        const { error: insertError } = await supabase.from("receipt_items").insert(itemsToInsert);
+        if (insertError) {
+          await supabase.from("receipts").update({ parse_status: "FAILED" }).eq("id", newReceipt.id);
+          throw insertError;
+        }
+        await supabase.from("receipts").update({ parse_status: "PARSED", read_method: "csv" }).eq("id", newReceipt.id);
       }
     }
 

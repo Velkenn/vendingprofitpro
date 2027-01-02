@@ -25,7 +25,7 @@ export default function ReceiptStatusBanner({ status }: Props) {
     return (
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-primary/20 bg-primary/5 p-3">
         <CheckCircle className="h-5 w-5 text-primary shrink-0 mt-0.5" />
-        <p className="text-sm text-primary font-medium">All items extracted successfully.</p>
+        <p className="text-sm text-primary font-medium">Receipt read. Check pack sizes and totals before relying on margins.</p>
       </div>
     );
   }
@@ -35,9 +35,9 @@ export default function ReceiptStatusBanner({ status }: Props) {
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-accent/30 bg-accent/10 p-3">
         <AlertTriangle className="h-5 w-5 text-accent shrink-0 mt-0.5" />
         <div className="text-sm">
-          <p className="font-medium text-accent">Some items may need corrections.</p>
+          <p className="font-medium text-accent">Receipt needs checking.</p>
           <p className="text-muted-foreground mt-0.5">
-            Review flagged items or add missing ones below.{" "}
+            Totals or items did not pass every check. Review flagged items or add missing ones below.{" "}
             <Button variant="link" className="h-auto p-0 text-xs" onClick={() => navigate("/app/needs-review")}>
               Go to review queue →
             </Button>
